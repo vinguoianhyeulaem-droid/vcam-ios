@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$1" = remove ] || [ "$1" = upgrade ]; then
+    /bin/launchctl bootout system /var/jb/Library/LaunchDaemons/com.example.vcamios.daemon.plist 2>/dev/null || true
+fi
+exit 0

@@ -1,0 +1,43 @@
+name: Build VCAM iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: brew install ldid xz dpkg
+
+      - name: Install Theos
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+
+      - name: Add project libraries
+        run: |
+          mkdir -p "$THEOS/lib/iphone/rootless"
+          if [ -d ci-libs ]; then
+            cp -R ci-libs/. "$THEOS/lib/iphone/rootless/"
+          fi
+
+      - name: Build rootless package
+        run: |
+          chmod +x layout/DEBIAN/*
+          make clean
+          make package FINALPACKAGE=1
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: VCAM-iOS-rootless
+          path: packages/*.deb
+          if-no-files-found: error

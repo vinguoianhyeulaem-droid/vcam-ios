@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    /bin/launchctl bootout system /var/jb/Library/LaunchDaemons/com.example.vcamios.daemon.plist 2>/dev/null || true
+    /bin/launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.example.vcamios.daemon.plist
+    /var/jb/usr/bin/uicache -p /var/jb/Applications/VCAMIOS.app || true
+fi
+exit 0
