@@ -1,8 +1,42 @@
 #!/bin/sh
-set -e
-if [ "$1" = configure ]; then
-    /bin/launchctl bootout system /var/jb/Library/LaunchDaemons/com.example.vcamios.daemon.plist 2>/dev/null || true
-    /bin/launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.example.vcamios.daemon.plist
-    /var/jb/usr/bin/uicache -p /var/jb/Applications/VCAMIOS.app || true
+set -eu
+PATH="/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+export PATH
+if [ "${1:-}" != configure ]; then exit 0; fi
+launchctl_path=$(command -v launchctl 2>/dev/null || true)
+if [ -z "$launchctl_path" ] || [ ! -x "$launchctl_path" ]; then
+    echo "VCAM: launchctl was not found in PATH. Service was NOT started." >&2
+    exit 1
+fi
+plist=/var/jb/Library/LaunchDaemons/com.example.vcamios.daemon.plist
+program=/var/jb/usr/libexec/vcamiosd
+service=system/com.example.vcamios.daemon
+if [ ! -f "$plist" ] || [ ! -x "$program" ]; then
+    echo "VCAM: rootless daemon files missing. Use this package on standard Dopamine rootless, not a converted RootHide package." >&2
+    exit 1
+fi
+logdir=/var/mobile/Library/VCAMIOS
+mkdir -p "$logdir"
+chown mobile:mobile "$logdir"
+chmod 700 "$logdir"
+touch "$logdir/daemon.log"
+chown mobile:mobile "$logdir/daemon.log"
+chmod 600 "$logdir/daemon.log"
+echo "VCAM: using $launchctl_path"
+"$launchctl_path" bootout "$service" 2>/dev/null || true
+if "$launchctl_path" bootstrap system "$plist"; then
+    echo "VCAM: daemon registered with launchd."
+elif "$launchctl_path" print "$service" >/dev/null 2>&1; then
+    echo "VCAM: service already registered; requesting restart."
+    "$launchctl_path" kickstart -k "$service"
+else
+    echo "VCAM: daemon bootstrap failed. Package configuration has NOT completed." >&2
+    exit 1
+fi
+uicache_path=$(command -v uicache 2>/dev/null || true)
+if [ -n "$uicache_path" ] && [ -x "$uicache_path" ]; then
+    "$uicache_path" -p /var/jb/Applications/VCAMIOS.app || echo "VCAM: icon cache refresh failed; retry a respring." >&2
+else
+    echo "VCAM: uicache not found; icon refresh is deferred." >&2
 fi
 exit 0

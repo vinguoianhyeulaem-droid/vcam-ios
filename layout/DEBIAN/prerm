@@ -1,5 +1,12 @@
 #!/bin/sh
-if [ "$1" = remove ] || [ "$1" = upgrade ]; then
-    /bin/launchctl bootout system /var/jb/Library/LaunchDaemons/com.example.vcamios.daemon.plist 2>/dev/null || true
-fi
+PATH="/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+export PATH
+case "${1:-}" in
+    remove|upgrade)
+        launchctl_path=$(command -v launchctl 2>/dev/null || true)
+        if [ -n "$launchctl_path" ] && [ -x "$launchctl_path" ]; then
+            "$launchctl_path" bootout system/com.example.vcamios.daemon 2>/dev/null || true
+        fi
+        ;;
+esac
 exit 0

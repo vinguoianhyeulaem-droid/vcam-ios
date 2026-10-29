@@ -1,5 +1,10 @@
 #!/bin/sh
-if [ "$1" = remove ]; then
-    /var/jb/usr/bin/uicache -u /var/jb/Applications/VCAMIOS.app 2>/dev/null || true
+PATH="/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+export PATH
+if [ "${1:-}" = remove ]; then
+    uicache_path=$(command -v uicache 2>/dev/null || true)
+    if [ -n "$uicache_path" ] && [ -x "$uicache_path" ]; then
+        "$uicache_path" -u /var/jb/Applications/VCAMIOS.app 2>/dev/null || true
+    fi
 fi
 exit 0
