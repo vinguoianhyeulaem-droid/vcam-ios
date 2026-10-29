@@ -125,7 +125,8 @@ __attribute__((constructor)) static void VCInitialize(void) {
         bundle=NSBundle.mainBundle.bundleIdentifier;
         if (!bundle.length || [bundle hasPrefix:@"com.apple."] || [bundle isEqualToString:@"com.example.vcamios.app"]) return;
         active=[NSMutableDictionary dictionary];
-        center=[CPDistributedMessagingCenter centerNamed:@"com.example.vcamios.ipc"];
+        center=VCCreateMessagingCenter(@"com.example.vcamios.ipc");
+        if (!center) { NSLog(@"[VCAM_IOS] messaging unavailable; capture hook not installed"); return; }
         rocketbootstrap_distributedmessagingcenter_apply(center);
         MSHookMessageEx(AVCapturePhotoOutput.class,@selector(capturePhotoWithSettings:delegate:),(IMP)VCCapture,(IMP *)&originalCapture);
         NSLog(@"[VCAM_IOS] capture hook installed %@",bundle);

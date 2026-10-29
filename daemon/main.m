@@ -17,7 +17,8 @@
 int main(int argc,char **argv) {
     @autoreleasepool {
         VCServer *server = [VCServer new];
-        CPDistributedMessagingCenter *center = [CPDistributedMessagingCenter centerNamed:@"com.example.vcamios.ipc"];
+        CPDistributedMessagingCenter *center = VCCreateMessagingCenter(@"com.example.vcamios.ipc");
+        if (!center) { NSLog(@"[VCAM_IOS] daemon cannot start messaging"); return 1; }
         rocketbootstrap_distributedmessagingcenter_apply(center);
         [center runServerOnCurrentThread];
         [center registerForMessageName:@"status" target:server selector:@selector(message:userInfo:)];
