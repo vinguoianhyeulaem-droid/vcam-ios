@@ -170,7 +170,11 @@ static void VCInstallPhotoHooks(Class cls) {
     CMSampleBufferRef replacement=self.jpeg ? VCSample(self.jpeg,sample) : NULL;
     if(replacement) NSLog(@"[VCAM_IOS] substituted legacy photo sample %@",bundle);
     @try {
+        // This forwarding call intentionally supports pre-iOS 11 capture delegates.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
         [self.original captureOutput:output didFinishProcessingPhotoSampleBuffer:replacement ?: sample previewPhotoSampleBuffer:replacement ?: preview resolvedSettings:settings bracketSettings:bracket error:error];
+#pragma clang diagnostic pop
     } @finally { if(replacement) CFRelease(replacement); }
 }
 - (void)captureOutput:(AVCapturePhotoOutput *)output didFinishCaptureForResolvedSettings:(AVCaptureResolvedPhotoSettings *)settings error:(NSError *)error {
