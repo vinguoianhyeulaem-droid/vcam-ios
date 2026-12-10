@@ -10,12 +10,6 @@ Bổ sung đường AVCaptureStillImageOutput captureStillImageAsynchronouslyFro
 
 Ảnh chụp kiểu mới bổ sung pixelBuffer, previewPixelBuffer, previewCGImageRepresentation và fileDataRepresentationWithCustomizer:. Mỗi photo giữ bộ nhớ pixel của nó, mỗi yêu cầu chụp chỉ gọi next một lần. Proxy chỉ quảng bá callback xử lý ảnh mà delegate thật hỗ trợ, tránh gọi callback mới vào app chỉ có callback cũ.
 
-## Căn cứ đối chiếu
-
-Đã tải gói FakePictureRootless1.8.7.deb từ https://deb.hotbrainapp.com/ và xác minh SHA256 e10b68538fe4ad26ccb6bb1d3d673570e0a726edc034b4c7707310798c2c2986 theo Packages.bz2. Chỉ kiểm tra tĩnh các chuỗi selector và ký hiệu import. Thấy AVCaptureStillImageOutput, captureStillImageAsynchronouslyFromConnection:completionHandler:, JPEGPhotoDataRepresentationForJPEGSampleBuffer:previewPhotoSampleBuffer:, jpegStillImageNSDataRepresentation:, fileDataRepresentation và các hàm tạo CMSampleBuffer/CVPixelBuffer.
-
-Đó là dấu vết API, không chứng minh thứ tự hook, logic đầy đủ hay nguyên nhân Timemark chưa nhận ảnh. Bản này là mã VCAM tự triển khai để bổ sung các đường tương ứng, không chứa mã nhị phân, tài nguyên, mã nguồn phục hồi hay phần bản quyền của FakePicture. Không xét bản 1.9.2.8.
-
 ## Build và cài
 
 Chép nội dung thư mục mã nguồn này vào gốc repo đang build của em. Giữ nguyên .github và ci-libs của repo hiện có. Không đặt cả thư mục này lồng thêm một cấp dưới repo. Không cần sửa workflow đang chạy được.
