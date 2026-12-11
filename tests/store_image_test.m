@@ -1,0 +1,106 @@
+#import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
+#import "../shared/VCStore.h"
+#import "../shared/VCImageIO.h"
+#include <stdlib.h>
+
+static NSString *testRoot;
+static NSUInteger checks;
+@interface VCTestStore : VCStore
+@end
+@implementation VCTestStore
++ (NSString *)directory { return testRoot; }
+@end
+static void Check(BOOL condition,NSString *name) {
+    if(!condition){NSLog(@"FAIL: %@",name);exit(1);} checks++;
+}
+static NSURL *Fixture(NSString *name,size_t width,size_t height,NSUInteger orientation) {
+    NSString *path=[testRoot stringByAppendingPathComponent:name];
+    CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+    CGContextRef context=CGBitmapContextCreate(NULL,width,height,8,0,color,kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(color);Check(context!=NULL,@"fixture context");
+    CGContextSetRGBFillColor(context,.2,.6,.8,1);CGContextFillRect(context,CGRectMake(0,0,width,height));
+    CGImageRef image=CGBitmapContextCreateImage(context);CGContextRelease(context);
+    CGImageDestinationRef dest=CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],CFSTR("public.jpeg"),1,NULL);
+    Check(dest!=NULL,@"fixture destination");
+    CGImageDestinationAddImage(dest,image,(__bridge CFDictionaryRef)@{
+        (__bridge NSString *)kCGImagePropertyOrientation:@(orientation)});
+    Check(CGImageDestinationFinalize(dest),@"fixture JPEG");CFRelease(dest);CGImageRelease(image);
+    return [NSURL fileURLWithPath:path];
+}
+static NSDictionary *Stage(NSURL *source) {
+    NSString *identifier=NSUUID.UUID.UUIDString;
+    NSString *path=[testRoot stringByAppendingPathComponent:[identifier stringByAppendingString:@".staged"]];
+    Check([[NSFileManager defaultManager] copyItemAtURL:source toURL:[NSURL fileURLWithPath:path] error:nil],@"stage copy");
+    return @{@"id":identifier,@"path":path};
+}
+static BOOL Exists(NSString *identifier,NSString *suffix) {
+    return [[NSFileManager defaultManager] fileExistsAtPath:[testRoot stringByAppendingPathComponent:[identifier stringByAppendingString:suffix]]];
+}
+int main(void) {
+    @autoreleasepool {
+        testRoot=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        Check([[NSFileManager defaultManager] createDirectoryAtPath:testRoot withIntermediateDirectories:YES attributes:nil error:nil],@"test directory");
+        NSURL *large=Fixture(@"fixture.jpg",2400,1200,6);
+        NSDictionary *first=Stage(large),*second=Stage(large);
+        NSArray *ordered=@[second,first]; // deliberately not completion/staging order
+        Check([VCTestStore commitImportedFiles:ordered append:NO],@"replace import");
+        NSArray *ids=[VCTestStore state][@"images"];
+        Check([ids isEqualToArray:@[second[@"id"],first[@"id"]]],@"picker order");
+        Check(Exists(first[@"id"],@".source") && !Exists(first[@"id"],@".jpg"),@"commit does not encode JPEG");
+        Check([[NSData dataWithContentsOfURL:[VCTestStore imageURLForID:first[@"id"]]] isEqualToData:[NSData dataWithContentsOfURL:large]],@"original copy exact");
+        NSDictionary *dims=VCImageDimensions([VCTestStore imageURLForID:first[@"id"]]);
+        Check([dims[@"width"] integerValue]==800 && [dims[@"height"] integerValue]==1600,@"EXIF orientation dimensions");
+        CGImageRef thumb=VCCreateThumbnail([VCTestStore imageURLForID:first[@"id"]],256);
+        Check(thumb && MAX(CGImageGetWidth(thumb),CGImageGetHeight(thumb))<=256,@"bounded thumbnail");
+        if(thumb)CGImageRelease(thumb);
+
+        // Many readers contend for the very same uncached image: one complete derivative.
+        dispatch_group_t group=dispatch_group_create();
+        NSMutableArray *readers=[NSMutableArray array];
+        for(NSUInteger i=0;i<8;i++)dispatch_group_async(group,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool {
+            NSData *data=[VCTestStore dataForID:first[@"id"]];
+            @synchronized(readers){[readers addObject:data ?: NSData.data];}
+        }});
+        Check(dispatch_group_wait(group,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC))==0,@"concurrent readers finish");
+        NSData *jpeg=readers.firstObject;Check(jpeg.length>0 && jpeg.length<=8*1024*1024,@"JPEG IPC size contract");
+        for(NSData *data in readers)Check([data isEqualToData:jpeg],@"readers share same derivative");
+        CGImageSourceRef decoded=CGImageSourceCreateWithData((__bridge CFDataRef)jpeg,NULL);
+        Check(decoded && CFEqual(CGImageSourceGetType(decoded),CFSTR("public.jpeg")),@"daemon still gets JPEG");
+        CGImageRef image=CGImageSourceCreateImageAtIndex(decoded,0,NULL);
+        Check(image && CGImageGetWidth(image)==800 && CGImageGetHeight(image)==1600,@"output upright at old limit");
+        if(image)CGImageRelease(image);if(decoded)CFRelease(decoded);
+
+        NSDictionary *third=Stage(large);
+        Check([VCTestStore commitImportedFiles:@[third] append:YES],@"append");
+        Check([[VCTestStore state][@"images"] count]==3,@"append preserves old IDs");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"enabled"]=@YES;s[@"targets"]=@[@"test.target"];s[@"start"]=@1;s[@"cursors"]=@{};}],@"enable and target");
+        NSDictionary *next=[VCTestStore nextForBundle:@"test.target"];
+        Check([next[@"index"] unsignedIntegerValue]==1 && [next[@"count"] unsignedIntegerValue]==3 && [next[@"jpeg"] length]>0,@"start/next contract");
+        Check([[VCTestStore nextForBundle:@"other.target"][@"error"] isEqual:@"disabled-or-unselected"],@"target filter");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"enabled"]=@NO;}],@"disable");
+        Check([VCTestStore nextForBundle:@"test.target"][@"jpeg"]==nil,@"disabled stays disabled");
+
+        NSDictionary *valid=Stage(large);
+        NSDictionary *missing=@{@"id":NSUUID.UUID.UUIDString,@"path":[testRoot stringByAppendingPathComponent:@"missing"]};
+        NSArray *before=[VCTestStore state][@"images"];
+        Check(![VCTestStore commitImportedFiles:@[valid,missing] append:NO],@"partial promotion rolls back");
+        Check([[VCTestStore state][@"images"] isEqualToArray:before] && !Exists(valid[@"id"],@".source"),@"failed batch keeps previous selection");
+
+        NSURL *small=Fixture(@"edited.jpg",320,180,1);NSData *edited=[NSData dataWithContentsOfURL:small];
+        Check([VCTestStore saveImage:edited identifier:first[@"id"]],@"save edit");
+        Check(!Exists(first[@"id"],@".source") && [[VCTestStore dataForID:first[@"id"]] isEqualToData:edited],@"warm/read cannot restore original over edit");
+        // A legacy JPEG-only record must continue to work without migration.
+        NSString *legacy=NSUUID.UUID.UUIDString;
+        Check([VCTestStore saveImage:edited identifier:legacy],@"legacy JPEG-only write");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"images"]=@[legacy];s[@"cursors"]=@{};}],@"replace with legacy ID");
+        Check([[VCTestStore dataForID:legacy] isEqualToData:edited],@"legacy JPEG-only read");
+        Check(!Exists(first[@"id"],@".jpg") && !Exists(second[@"id"],@".source") && !Exists(third[@"id"],@".source"),@"delete old originals and derivatives");
+        Check([VCTestStore dataForID:@"../state"]==nil,@"invalid identifier rejected");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"images"]=@[];}],@"clear selection");
+        Check(!Exists(legacy,@".jpg"),@"clear removes legacy JPEG");
+        [[NSFileManager defaultManager] removeItemAtPath:testRoot error:nil];
+        NSLog(@"PASS: %lu native storage/image assertions",(unsigned long)checks);
+    }
+    return 0;
+}

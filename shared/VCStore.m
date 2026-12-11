@@ -1,5 +1,6 @@
 #import "VCStore.h"
 #import "VCSequence.h"
+#import "VCImageIO.h"
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -27,30 +28,107 @@
     int fd = [self lock]; if (fd < 0) return @{};
     NSDictionary *s = [[self read] copy]; flock(fd,LOCK_UN); close(fd); return s;
 }
++ (NSString *)imagePath:(NSString *)identifier suffix:(NSString *)suffix {
+    return [[self directory] stringByAppendingPathComponent:[identifier stringByAppendingString:suffix]];
+}
++ (int)imageLock:(NSString *)identifier {
+    NSString *dir=[[self directory] stringByAppendingPathComponent:@".image-locks"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES
+        attributes:@{NSFilePosixPermissions:@0700} error:nil];
+    // Keep lock files: unlinking a lock can create two independent locks for one image.
+    int fd=open([[dir stringByAppendingPathComponent:identifier] fileSystemRepresentation],O_CREAT|O_RDWR,0600);
+    if(fd<0)return -1;
+    if(flock(fd,LOCK_EX)!=0){close(fd);return -1;} return fd;
+}
++ (void)removeFilesForID:(NSString *)identifier {
+    if(![self validID:identifier])return;
+    int fd=[self imageLock:identifier];if(fd<0)return;
+    @try {
+        for(NSString *suffix in @[@".jpg",@".source"])
+            [[NSFileManager defaultManager] removeItemAtPath:[self imagePath:identifier suffix:suffix] error:nil];
+    } @finally {flock(fd,LOCK_UN);close(fd);}
+}
++ (void)removeOldImages:(NSArray *)before keeping:(NSArray *)after {
+    NSSet *keep=[NSSet setWithArray:after ?: @[]];
+    for(NSString *identifier in before)if(![keep containsObject:identifier])[self removeFilesForID:identifier];
+}
 + (BOOL)update:(void (^)(NSMutableDictionary *))block {
-    int fd = [self lock]; if (fd < 0) return NO;
-    BOOL ok = NO;
-    @try { NSMutableDictionary *s = [self read]; block(s); ok = [s writeToFile:[self path] atomically:YES];
-        if (ok) {
-            NSSet *keep = [NSSet setWithArray:s[@"images"] ?: @[]];
-            for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self directory] error:nil]) {
-                if ([name.pathExtension isEqualToString:@"jpg"] && ![keep containsObject:name.stringByDeletingPathExtension])
-                    [[NSFileManager defaultManager] removeItemAtPath:[[self directory] stringByAppendingPathComponent:name] error:nil];
-            }
-        } }
-    @finally { flock(fd,LOCK_UN); close(fd); }
+    int fd=[self lock];if(fd<0)return NO;
+    BOOL ok=NO;
+    @try {
+        NSMutableDictionary *s=[self read];NSArray *before=[s[@"images"] copy];
+        block(s);ok=[s writeToFile:[self path] atomically:YES];
+        // Only delete IDs removed by this transaction; never delete another import's files.
+        if(ok)[self removeOldImages:before keeping:s[@"images"]];
+    } @finally {flock(fd,LOCK_UN);close(fd);}
+    return ok;
+}
++ (BOOL)commitImportedFiles:(NSArray<NSDictionary *> *)entries append:(BOOL)append {
+    if(!entries.count)return NO;
+    int fd=[self lock];if(fd<0)return NO;
+    BOOL ok=NO;NSMutableArray *promoted=[NSMutableArray array];
+    @try {
+        NSMutableDictionary *s=[self read];NSArray *before=[s[@"images"] copy] ?: @[];
+        NSMutableArray *list=append?[before mutableCopy]:[NSMutableArray array];
+        NSMutableSet *seen=[NSMutableSet setWithArray:before];
+        for(NSDictionary *entry in entries) {
+            NSString *identifier=entry[@"id"],*path=entry[@"path"];
+            if(![self validID:identifier] || ![path isKindOfClass:NSString.class] || [seen containsObject:identifier])return NO;
+            [seen addObject:identifier];
+            NSDictionary *attrs=[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+            if(![attrs[NSFileType] isEqual:NSFileTypeRegular] || [attrs[NSFileSize] unsignedLongLongValue]==0 ||
+                [attrs[NSFileSize] unsignedLongLongValue]>64ULL*1024*1024)return NO;
+            // Staging lives on the same volume; promotion is a rename, no pixel work here.
+            if(![[NSFileManager defaultManager] moveItemAtPath:path
+                toPath:[self imagePath:identifier suffix:@".source"] error:nil])return NO;
+            [promoted addObject:identifier];[list addObject:identifier];
+        }
+        s[@"images"]=list;s[@"start"]=@0;s[@"cursors"]=@{};
+        ok=[s writeToFile:[self path] atomically:YES];
+        if(ok)[self removeOldImages:before keeping:list];
+    } @finally {
+        if(!ok)for(NSString *identifier in promoted)[self removeFilesForID:identifier];
+        flock(fd,LOCK_UN);close(fd);
+    }
     return ok;
 }
 + (BOOL)validID:(NSString *)identifier {
     return [identifier isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:identifier] != nil;
 }
++ (NSURL *)imageURLForID:(NSString *)identifier {
+    if(![self validID:identifier])return nil;
+    // Prefer the 1600px derivative when already prepared; edits replace that JPEG.
+    for(NSString *suffix in @[@".jpg",@".source"]) {
+        NSString *path=[self imagePath:identifier suffix:suffix];
+        if([[NSFileManager defaultManager] fileExistsAtPath:path])return [NSURL fileURLWithPath:path];
+    }
+    return nil;
+}
 + (NSData *)dataForID:(NSString *)identifier {
-    if (![self validID:identifier]) return nil;
-    return [NSData dataWithContentsOfFile:[[self directory] stringByAppendingPathComponent:[identifier stringByAppendingString:@".jpg"]]];
+    if(![self validID:identifier])return nil;
+    int fd=[self imageLock:identifier];if(fd<0)return nil;
+    NSData *result=nil;
+    @try {
+        NSString *jpegPath=[self imagePath:identifier suffix:@".jpg"];
+        result=[NSData dataWithContentsOfFile:jpegPath options:NSDataReadingMappedIfSafe error:nil];
+        if(!result.length) {
+            NSURL *source=[NSURL fileURLWithPath:[self imagePath:identifier suffix:@".source"]];
+            result=VCNormalizedJPEG(source);
+            if(result.length && ![result writeToFile:jpegPath atomically:YES]) result=nil;
+        }
+        if(result.length>8*1024*1024)result=nil;
+    } @finally {flock(fd,LOCK_UN);close(fd);}
+    return result;
 }
 + (BOOL)saveImage:(NSData *)data identifier:(NSString *)identifier {
-    if (![self validID:identifier] || data.length == 0 || data.length > 8*1024*1024) return NO;
-    return [data writeToFile:[[self directory] stringByAppendingPathComponent:[identifier stringByAppendingString:@".jpg"]] atomically:YES];
+    if(![self validID:identifier] || !data.length || data.length>8*1024*1024)return NO;
+    int fd=[self imageLock:identifier];if(fd<0)return NO;
+    BOOL ok=NO;
+    @try {
+        ok=[data writeToFile:[self imagePath:identifier suffix:@".jpg"] atomically:YES];
+        if(ok)[[NSFileManager defaultManager] removeItemAtPath:[self imagePath:identifier suffix:@".source"] error:nil];
+    } @finally {flock(fd,LOCK_UN);close(fd);}
+    return ok;
 }
 + (NSDictionary *)nextForBundle:(NSString *)bundle {
     int fd = [self lock]; if (fd < 0) return @{ @"error":@"store-lock" };

@@ -3,6 +3,10 @@
 + (NSDictionary *)state;
 + (BOOL)update:(void (^)(NSMutableDictionary *state))block;
 + (NSString *)directory;
+// Source for ImageIO previews. Original import or legacy/edited JPEG; no decode.
++ (NSURL *)imageURLForID:(NSString *)identifier;
+// Entries are {id: UUID, path: owned staging file}; commit in picker order.
++ (BOOL)commitImportedFiles:(NSArray<NSDictionary *> *)entries append:(BOOL)append;
 + (NSData *)dataForID:(NSString *)identifier;
 + (BOOL)saveImage:(NSData *)data identifier:(NSString *)identifier;
 + (NSDictionary *)nextForBundle:(NSString *)bundle;

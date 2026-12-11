@@ -1,3 +1,9 @@
+# VCAM iOS 0.2.1 — fast import
+
+Đọc FAST_IMPORT.md trước khi áp dụng. Gói này tối ưu nhập ảnh và tải giao diện, giữ giao thức JPEG của daemon/tweak. Bản nguồn nền là gói em gửi ngày 10/12/2026. Chưa xác nhận build iOS hay hiệu năng thực tế của bản 0.2.1.
+
+---
+
 # VCAM iOS 0.2.0
 
 Mã nguồn thử nghiệm cho Dopamine rootless iOS 15, arm64. Cần build lại bằng Theos. Không kèm deb mới vì môi trường soạn mã không có Theos, iOS SDK và clang. Chưa xác nhận chạy được trong Timemark.
