@@ -1,6 +1,6 @@
 Package: com.example.vcamios
 Name: VCAM iOS
-Version: 0.2.1
+Version: 0.2.2
 Architecture: iphoneos-arm64
 Description: Native image selector and experimental photo capture tweak for iOS 15.
 Maintainer: VCAM

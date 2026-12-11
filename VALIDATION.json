@@ -1,21 +1,13 @@
 {
-  "version": "0.2.1",
-  "base_zip_sha256": "e03f44e21c5c9da8c48d676d9b1ba24482b085657e63fe828de8e1c4a770f840",
-  "checks": {
-    "sequence_c": {
-      "status": "passed",
-      "assertions": 15
-    },
-    "shell_syntax": "passed",
-    "plist_parse": "passed",
-    "objc_delimiter_balance": "passed (not compilation)",
-    "daemon_main_tweak_crop_byte_comparison": "unchanged",
-    "native_store_image_tests": "not run: Apple SDK/xcrun unavailable",
-    "ios_build": "not run: Apple SDK/clang unavailable",
-    "iphone_performance": "not measured"
-  },
-  "notes": [
-    "Import commits source files; JPEG prepared on first use.",
-    "App prefetch is limited to first two sequence IDs; no entire-batch recompression."
-  ]
+  "version": "0.2.2",
+  "parent": "0.2.1 fast import",
+  "sequence_test": "15 assertions passed",
+  "shell_syntax": "passed",
+  "plist_parse": "passed",
+  "objc_delimiter_balance": "passed; not compilation",
+  "shared_daemon_tweak": "byte-identical to 0.2.1",
+  "native_image_tests": "not run: Apple SDK unavailable",
+  "ios_build": "not run: Apple SDK/clang unavailable",
+  "iphone_speed_ram": "not measured",
+  "new_behavior": "progressive temporary previews, max 6 file requests, per-stage in-app timing"
 }

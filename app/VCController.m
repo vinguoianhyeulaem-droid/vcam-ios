@@ -5,6 +5,33 @@
 #import <PhotosUI/PhotosUI.h>
 #import <ImageIO/ImageIO.h>
 #import <objc/message.h>
+// One immutable identity per import; all UI callbacks must match it.
+@interface VCImportSession : NSObject
+@property(nonatomic,assign) NSTimeInterval started;
+@property(nonatomic,assign) NSUInteger total;
+@property(nonatomic,assign) NSUInteger completed;
+@property(nonatomic,assign) NSUInteger ready;
+@property(nonatomic,assign) NSUInteger previewIndex;
+@property(nonatomic,assign) BOOL finished; // main thread only
+@property(nonatomic,strong) NSMutableString *trace;
+- (void)record:(NSString *)message;
+- (NSString *)report;
+@end
+@implementation VCImportSession
+- (instancetype)init {
+    if((self=[super init])){_started=NSProcessInfo.processInfo.systemUptime;_trace=[NSMutableString string];_previewIndex=NSNotFound;}
+    return self;
+}
+- (void)record:(NSString *)message {
+    NSString *line=[NSString stringWithFormat:@"%8.1f ms  %@\n",(NSProcessInfo.processInfo.systemUptime-self.started)*1000,message];
+    @synchronized(self){
+        [self.trace appendString:line];
+        if(self.trace.length>64000)[self.trace deleteCharactersInRange:NSMakeRange(0,16000)];
+    }
+    NSLog(@"[VCAM_IMPORT] %@",line);
+}
+- (NSString *)report {@synchronized(self){return [self.trace copy];}}
+@end
 @interface VCTargets : UITableViewController
 @property(nonatomic,strong) NSArray<NSDictionary *> *apps;
 @property(nonatomic,strong) NSMutableSet<NSString *> *selected;
@@ -52,6 +79,7 @@
 @property(nonatomic,assign) NSUInteger refreshGeneration;
 @property(nonatomic,assign) NSUInteger renderGeneration;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *pendingThumbs;
+@property(nonatomic,strong) VCImportSession *importSession;
 
 @end
 @implementation VCController
@@ -64,9 +92,9 @@
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.1";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.2";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
-    self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=2;
+    self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
     self.displayQueue=[NSOperationQueue new];self.displayQueue.maxConcurrentOperationCount=2;
     self.displayQueue.qualityOfService=NSQualityOfServiceUserInitiated;
@@ -141,6 +169,7 @@
         (unsigned long)count,w>h?@"Ngang":w<h?@"Dọc":@"Vuông",w,h];
 }
 - (void)refresh {
+    if(self.importSession && !self.importSession.finished)return;
     // A refresh never reads image files, decodes pixels or waits for the store lock on main.
     [self updateBusyUI];NSUInteger request=++self.refreshGeneration;
     dispatch_async(self.worker,^{
@@ -175,6 +204,7 @@
     // Queue the active preview first. Thumbnails never use the 1600px output image.
     NSString *active=[self.activeID copy];
     self.preview.image=active?[self.imageCache objectForKey:[self cacheKey:active limit:1000]]:nil;
+    if(self.preview.image && self.importSession.finished)[self.importSession record:@"final cached preview assigned on main"];
     [self showDimensions:nil count:ids.count];
     if(active) {
         NSString *key=[self cacheKey:active limit:1000];
@@ -186,6 +216,7 @@
             dispatch_async(dispatch_get_main_queue(),^{
                 if(generation!=self.renderGeneration || ![active isEqualToString:self.activeID])return;
                 self.preview.image=image;[self showDimensions:dimensions count:ids.count];
+                if(image && self.importSession.finished)[self.importSession record:@"final preview assigned on main"];
             });
         }}];
     }
@@ -250,71 +281,132 @@
     config.filter=PHPickerFilter.imagesFilter;config.selectionLimit=self.multiple.on?0:1;config.selection=PHPickerConfigurationSelectionOrdered;
     PHPickerViewController *picker=[[PHPickerViewController alloc] initWithConfiguration:config];picker.delegate=self;[self presentViewController:picker animated:YES completion:nil];
 }
+- (void)beginImportDisplay:(VCImportSession *)session {
+    self.importSession=session;self.busy=YES;++self.refreshGeneration;++self.renderGeneration;
+    [self.displayQueue cancelAllOperations];[self.prepareQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];
+    self.displayedIDs=nil;self.preview.image=nil;[self updateBusyUI];
+    for(UIView *view in self.thumbs.arrangedSubviews){[self.thumbs removeArrangedSubview:view];[view removeFromSuperview];}
+    for(NSUInteger index=0;index<session.total;index++) {
+        UIButton *button=[UIButton buttonWithType:UIButtonTypeCustom];button.tag=index;
+        [button setTitle:[NSString stringWithFormat:@"%lu…",(unsigned long)index+1] forState:UIControlStateNormal];
+        button.imageView.contentMode=UIViewContentModeScaleAspectFit;button.layer.borderWidth=2;
+        button.layer.borderColor=UIColor.separatorColor.CGColor;
+        [button.widthAnchor constraintEqualToConstant:88].active=YES;
+        [self.thumbs addArrangedSubview:button];
+    }
+    self.thumbScroll.contentOffset=CGPointZero;
+    self.status.text=[NSString stringWithFormat:@"Đang nhận 0/%lu ảnh từ thư viện…",(unsigned long)session.total];
+    [session record:[NSString stringWithFormat:@"picker returned %lu items; file requests <= 6; display decoders <= 2; JPEG prefetch <= 2",(unsigned long)session.total]];
+}
+- (void)publishImportItem:(NSDictionary *)entry index:(NSUInteger)index session:(VCImportSession *)session {
+    if(self.importSession!=session || session.finished)return;
+    session.completed++;if(entry)session.ready++;
+    self.status.text=[NSString stringWithFormat:@"Đã nhận %lu/%lu ảnh · hoàn tất %lu yêu cầu",(unsigned long)session.ready,
+        (unsigned long)session.total,(unsigned long)session.completed];
+    if(!entry){[(UIButton *)self.thumbs.arrangedSubviews[index] setTitle:@"Lỗi" forState:UIControlStateNormal];return;}
+    BOOL preview=session.previewIndex==NSNotFound || index<session.previewIndex;
+    if(preview)session.previewIndex=index;
+    NSString *identifier=entry[@"id"],*path=entry[@"path"];
+    NSString *thumbKey=[self cacheKey:identifier limit:256],*previewKey=[self cacheKey:identifier limit:1000];
+    [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
+        // The batch may have promoted staging while this operation was queued.
+        NSURL *url=[VCStore imageURLForID:identifier] ?: [NSURL fileURLWithPath:path];
+        NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
+        CGImageRef cg=VCCreateThumbnail(url,256);UIImage *thumb=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
+        UIImage *large=nil;
+        if(preview){cg=VCCreateThumbnail(url,1000);if(cg){large=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}}
+        if(thumb)[self.imageCache setObject:thumb forKey:thumbKey cost:(NSUInteger)(thumb.size.width*thumb.size.height*4)];
+        if(large)[self.imageCache setObject:large forKey:previewKey cost:(NSUInteger)(large.size.width*large.size.height*4)];
+        [session record:[NSString stringWithFormat:@"item %lu display decode %.1f ms thumb=%d preview=%d",(unsigned long)index+1,
+            (NSProcessInfo.processInfo.systemUptime-begin)*1000,thumb!=nil,large!=nil]];
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(self.importSession!=session || session.finished)return;
+            UIButton *button=(UIButton *)self.thumbs.arrangedSubviews[index];
+            [button setTitle:thumb?nil:@"Lỗi ảnh" forState:UIControlStateNormal];[button setImage:thumb forState:UIControlStateNormal];
+            if(large && session.previewIndex==index){self.preview.image=large;[session record:[NSString stringWithFormat:@"item %lu preview assigned on main",(unsigned long)index+1]];}
+        });
+    }}];
+}
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
     if(!results.count){[picker dismissViewControllerAnimated:YES completion:nil];return;}
-    self.busy=YES;[self updateBusyUI];[self.prepareQueue cancelAllOperations];
-    [picker dismissViewControllerAnimated:YES completion:nil];
-    BOOL append=self.append;CFAbsoluteTime started=CFAbsoluteTimeGetCurrent();
-    // Create a private staging directory on the store volume before requesting files.
+    VCImportSession *session=[VCImportSession new];session.total=results.count;
+    [self beginImportDisplay:session];
+    [picker dismissViewControllerAnimated:YES completion:^{[session record:@"picker dismissal finished"];}];
+    BOOL append=self.append;
     dispatch_async(self.worker,^{
-        NSString *staging=[[[VCStore directory] stringByAppendingPathComponent:@".incoming"]
-            stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        NSString *staging=[[[VCStore directory] stringByAppendingPathComponent:@".incoming"] stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         BOOL ready=[[NSFileManager defaultManager] createDirectoryAtPath:staging withIntermediateDirectories:YES
             attributes:@{NSFilePosixPermissions:@0700} error:nil];
-        if(!ready){dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;[self refresh];[self message:@"Không tạo được thư mục nhập ảnh."];});return;}
-        NSMutableArray *slots=[NSMutableArray array];
-        for(NSUInteger i=0;i<results.count;i++)[slots addObject:NSNull.null];
+        [session record:[NSString stringWithFormat:@"staging ready=%d",ready]];
+        if(!ready){dispatch_async(dispatch_get_main_queue(),^{session.finished=YES;self.busy=NO;[self refresh];[self message:@"Không tạo được thư mục nhập ảnh."];});return;}
+        NSMutableArray *slots=[NSMutableArray array];for(NSUInteger i=0;i<results.count;i++)[slots addObject:NSNull.null];
         dispatch_group_t group=dispatch_group_create();
         for(NSUInteger index=0;index<results.count;index++) {
-            NSItemProvider *provider=results[index].itemProvider;
-            dispatch_group_enter(group);
-            // Two requests/copies at a time. This dedicated queue never serves provider callbacks.
+            NSItemProvider *provider=results[index].itemProvider;dispatch_group_enter(group);
             [self.importQueue addOperationWithBlock:^{@autoreleasepool {
                 dispatch_semaphore_t done=dispatch_semaphore_create(0);
+                NSTimeInterval requested=NSProcessInfo.processInfo.systemUptime;
+                [session record:[NSString stringWithFormat:@"item %lu provider request",(unsigned long)index+1]];
                 [provider loadFileRepresentationForTypeIdentifier:@"public.image" completionHandler:^(NSURL *url,NSError *error){@autoreleasepool {
+                    NSDictionary *entry=nil;
                     @try {
+                        [session record:[NSString stringWithFormat:@"item %lu provider returned after %.1f ms error=%ld",(unsigned long)index+1,
+                            (NSProcessInfo.processInfo.systemUptime-requested)*1000,(long)error.code]];
                         if(error || !url)return;
                         NSDictionary *attrs=[[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
                         unsigned long long bytes=[attrs[NSFileSize] unsignedLongLongValue];
-                        if(![attrs[NSFileType] isEqual:NSFileTypeRegular] || !bytes || bytes>64ULL*1024*1024)return;
-                        NSString *identifier=NSUUID.UUID.UUIDString;
-                        NSString *path=[staging stringByAppendingPathComponent:identifier];
-                        // Apple's temporary URL expires when this callback returns: copy HERE, not later.
-                        if(![[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:path] error:nil])return;
-                        if(!VCImageDimensions([NSURL fileURLWithPath:path])) {
-                            [[NSFileManager defaultManager] removeItemAtPath:path error:nil];return;
-                        }
-                        @synchronized(slots){slots[index]=@{@"id":identifier,@"path":path};}
-                    } @finally {dispatch_semaphore_signal(done);}
+                        if(![attrs[NSFileType] isEqual:NSFileTypeRegular] || !bytes || bytes>64ULL*1024*1024){[session record:@"file size/type rejected"];return;}
+                        NSString *identifier=NSUUID.UUID.UUIDString,*path=[staging stringByAppendingPathComponent:identifier];
+                        NSTimeInterval copying=NSProcessInfo.processInfo.systemUptime;
+                        // Own this file before the provider callback returns. Never keep its temporary URL.
+                        BOOL copied=[[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:path] error:nil];
+                        [session record:[NSString stringWithFormat:@"item %lu copy %llu bytes %.1f ms ok=%d",(unsigned long)index+1,bytes,(NSProcessInfo.processInfo.systemUptime-copying)*1000,copied]];
+                        if(!copied)return;
+                        NSTimeInterval inspecting=NSProcessInfo.processInfo.systemUptime;
+                        BOOL valid=VCImageDimensions([NSURL fileURLWithPath:path])!=nil;
+                        [session record:[NSString stringWithFormat:@"item %lu metadata %.1f ms valid=%d",(unsigned long)index+1,
+                            (NSProcessInfo.processInfo.systemUptime-inspecting)*1000,valid]];
+                        if(!valid){[[NSFileManager defaultManager] removeItemAtPath:path error:nil];return;}
+                        entry=@{@"id":identifier,@"path":path};@synchronized(slots){slots[index]=entry;}
+                    } @finally {
+                        NSDictionary *owned=entry;
+                        dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
+                        dispatch_semaphore_signal(done);
+                    }
                 }}];
-                dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);
-                dispatch_group_leave(group);
+                dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);dispatch_group_leave(group);
             }}];
         }
         dispatch_group_notify(group,self.worker,^{
             NSMutableArray<NSDictionary *> *entries=[NSMutableArray array];
             @synchronized(slots){for(id slot in slots)if([slot isKindOfClass:NSDictionary.class])[entries addObject:slot];}
+            NSTimeInterval committing=NSProcessInfo.processInfo.systemUptime;
             BOOL saved=entries.count && [VCStore commitImportedFiles:entries append:append];
+            [session record:[NSString stringWithFormat:@"commit %.1f ms saved=%lu/%lu",(NSProcessInfo.processInfo.systemUptime-committing)*1000,
+                (unsigned long)(saved?entries.count:0),(unsigned long)results.count]];
             [[NSFileManager defaultManager] removeItemAtPath:staging error:nil];
             NSArray *allIDs=saved?([VCStore state][@"images"] ?: @[]):@[];
             NSArray *warmIDs=[allIDs subarrayWithRange:NSMakeRange(0,MIN((NSUInteger)2,allIDs.count))];
-            NSLog(@"[VCAM_IOS] import files=%lu saved=%lu seconds=%.3f (no JPEG conversion)",
-                (unsigned long)results.count,(unsigned long)(saved?entries.count:0),CFAbsoluteTimeGetCurrent()-started);
             dispatch_async(dispatch_get_main_queue(),^{
-                self.busy=NO;if(saved)self.activeID=entries.firstObject[@"id"];
+                session.finished=YES;self.busy=NO;if(saved)self.activeID=entries.firstObject[@"id"];
+                [session record:@"batch finished; controls enabled; final refresh scheduled"];
                 [self refresh];
-                [self message:[NSString stringWithFormat:@"Nhận %lu ảnh · Lưu %lu ảnh",(unsigned long)results.count,(unsigned long)(saved?entries.count:0)]];
-                // Prefetch at most the first two sequence images, never recompress the whole batch.
-                // Other images are normalized lazily on first use. Failure keeps the source for retry.
-                for(NSString *identifier in warmIDs) {
-                    [self.prepareQueue addOperationWithBlock:^{@autoreleasepool {
-                        CFAbsoluteTime begin=CFAbsoluteTimeGetCurrent();BOOL ready=[VCStore dataForID:identifier].length>0;
-                        NSLog(@"[VCAM_IOS] JPEG prepare ready=%d seconds=%.3f",ready,CFAbsoluteTimeGetCurrent()-begin);
-                    }}];
-                }
+                // Success is shown inline; avoid a modal alert interrupting six quick thumbnails.
+                if(!saved || entries.count!=results.count)[self message:[NSString stringWithFormat:@"Nhận %lu ảnh · Lưu %lu ảnh",(unsigned long)results.count,(unsigned long)(saved?entries.count:0)]];
+                for(NSString *identifier in warmIDs)[self.prepareQueue addOperationWithBlock:^{@autoreleasepool {
+                    NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;BOOL ready=[VCStore dataForID:identifier].length>0;
+                    [session record:[NSString stringWithFormat:@"JPEG prepare %.1f ms ready=%d",(NSProcessInfo.processInfo.systemUptime-begin)*1000,ready]];
+                }}];
             });
         });
     });
+}
+- (void)importReport {
+    NSString *report=[self.importSession report] ?: @"Chưa có lượt nhập ảnh trong phiên mở app này.";
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Nhật ký nhập ảnh" message:report preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){UIPasteboard.generalPasteboard.string=report;}]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)targets {
     if(self.busy)return;
@@ -408,7 +500,8 @@
     [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
 - (void)menu {
-    if(self.busy)return;UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tùy chọn" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    if(self.busy){[self importReport];return;}UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tùy chọn" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Nhật ký nhập ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self importReport];}];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Bắt đầu lại từ ảnh 1" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self updateState:^(NSMutableDictionary *s){s[@"start"]=@0;s[@"cursors"]=@{};}];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Xóa toàn bộ ảnh" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
         [self updateState:^(NSMutableDictionary *s){s[@"images"]=@[];s[@"start"]=@0;s[@"cursors"]=@{};}];}]];
