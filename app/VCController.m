@@ -1,5 +1,6 @@
 #import "VCController.h"
 #import "VCCropController.h"
+#import "VCGridGeometry.h"
 #import "../shared/VCStore.h"
 #import "../shared/VCImageIO.h"
 #import <PhotosUI/PhotosUI.h>
@@ -32,6 +33,36 @@
 }
 - (NSString *)report {@synchronized(self){return [self.trace copy];}}
 @end
+@interface VCImageCell : UICollectionViewCell
+@property(nonatomic,strong) UIImageView *picture;
+@property(nonatomic,strong) UILabel *number;
+@property(nonatomic,copy) NSString *identifier;
+@end
+@implementation VCImageCell
+- (instancetype)initWithFrame:(CGRect)frame {
+    if((self=[super initWithFrame:frame])) {
+        self.contentView.backgroundColor=UIColor.secondarySystemBackgroundColor;
+        self.contentView.layer.borderWidth=2;self.contentView.layer.cornerRadius=6;self.contentView.clipsToBounds=YES;
+        self.picture=[UIImageView new];self.picture.contentMode=UIViewContentModeScaleAspectFit;
+        self.picture.translatesAutoresizingMaskIntoConstraints=NO;[self.contentView addSubview:self.picture];
+        self.number=[UILabel new];self.number.textColor=UIColor.whiteColor;
+        self.number.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.65];
+        self.number.font=[UIFont boldSystemFontOfSize:12];self.number.textAlignment=NSTextAlignmentCenter;
+        self.number.translatesAutoresizingMaskIntoConstraints=NO;[self.contentView addSubview:self.number];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.picture.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:3],
+            [self.picture.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-3],
+            [self.picture.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:3],
+            [self.picture.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-3],
+            [self.number.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:4],
+            [self.number.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+            [self.number.widthAnchor constraintGreaterThanOrEqualToConstant:28],
+            [self.number.heightAnchor constraintEqualToConstant:20]]];
+    }
+    return self;
+}
+- (void)prepareForReuse {[super prepareForReuse];self.picture.image=nil;self.identifier=nil;self.number.text=nil;}
+@end
 @interface VCTargets : UITableViewController
 @property(nonatomic,strong) NSArray<NSDictionary *> *apps;
 @property(nonatomic,strong) NSMutableSet<NSString *> *selected;
@@ -57,13 +88,14 @@
 - (void)save {if(self.completion)self.completion([self.selected.allObjects sortedArrayUsingSelector:@selector(compare:)]);[self cancel];}
 - (void)cancel {[self dismissViewControllerAnimated:YES completion:nil];}
 @end
-@interface VCController () <PHPickerViewControllerDelegate,UIScrollViewDelegate>
+@interface VCController () <PHPickerViewControllerDelegate,UICollectionViewDataSource,UICollectionViewDelegateFlowLayout>
 @property(nonatomic,strong) UISwitch *enabled;
 @property(nonatomic,strong) UISwitch *multiple;
 @property(nonatomic,strong) UIButton *target;
 @property(nonatomic,strong) UIImageView *preview;
-@property(nonatomic,strong) UIScrollView *thumbScroll;
-@property(nonatomic,strong) UIStackView *thumbs;
+@property(nonatomic,strong) UICollectionView *thumbs;
+@property(nonatomic,strong) NSLayoutConstraint *gridHeight;
+@property(nonatomic,assign) BOOL showingImportGrid;
 @property(nonatomic,strong) UILabel *status;
 @property(nonatomic,copy) NSString *activeID;
 @property(nonatomic,assign) BOOL busy;
@@ -80,6 +112,8 @@
 @property(nonatomic,assign) NSUInteger renderGeneration;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *pendingThumbs;
 @property(nonatomic,strong) VCImportSession *importSession;
+@property(nonatomic,strong) NSMutableDictionary<NSNumber *,NSDictionary *> *importItems;
+@property(nonatomic,strong) NSMutableSet<NSNumber *> *importFailures;
 
 @end
 @implementation VCController
@@ -92,7 +126,7 @@
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.2";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.3";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
@@ -107,23 +141,22 @@
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal"] style:UIBarButtonItemStylePlain target:self action:@selector(menu)];
     self.enabled=[UISwitch new];self.multiple=[UISwitch new];
     [self.enabled addTarget:self action:@selector(switches) forControlEvents:UIControlEventValueChanged];
-    [self.multiple addTarget:self action:@selector(switches) forControlEvents:UIControlEventValueChanged];
+    [self.multiple addTarget:self action:@selector(multipleChanged) forControlEvents:UIControlEventValueChanged];
     self.target=[self button:@"Chọn app target" action:@selector(targets)];
     self.preview=[UIImageView new];self.preview.contentMode=UIViewContentModeScaleAspectFit;
     [self.preview.heightAnchor constraintEqualToConstant:280].active=YES;
     self.status=[UILabel new];self.status.numberOfLines=0;self.status.font=[UIFont systemFontOfSize:13];self.status.textColor=UIColor.secondaryLabelColor;
-    self.thumbScroll=[UIScrollView new];self.thumbScroll.delegate=self;self.thumbs=[UIStackView new];self.thumbs.axis=UILayoutConstraintAxisHorizontal;self.thumbs.spacing=8;
-    self.thumbs.translatesAutoresizingMaskIntoConstraints=NO;[self.thumbScroll addSubview:self.thumbs];
-    [NSLayoutConstraint activateConstraints:@[[self.thumbScroll.heightAnchor constraintEqualToConstant:100],
-        [self.thumbs.topAnchor constraintEqualToAnchor:self.thumbScroll.contentLayoutGuide.topAnchor],
-        [self.thumbs.bottomAnchor constraintEqualToAnchor:self.thumbScroll.contentLayoutGuide.bottomAnchor],
-        [self.thumbs.leadingAnchor constraintEqualToAnchor:self.thumbScroll.contentLayoutGuide.leadingAnchor],
-        [self.thumbs.trailingAnchor constraintEqualToAnchor:self.thumbScroll.contentLayoutGuide.trailingAnchor],
-        [self.thumbs.heightAnchor constraintEqualToAnchor:self.thumbScroll.frameLayoutGuide.heightAnchor]]];
+    UICollectionViewFlowLayout *grid=[UICollectionViewFlowLayout new];
+    grid.minimumInteritemSpacing=8;grid.minimumLineSpacing=8;grid.itemSize=CGSizeMake(88,88);
+    self.thumbs=[[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:grid];
+    self.thumbs.backgroundColor=UIColor.clearColor;self.thumbs.dataSource=self;self.thumbs.delegate=self;
+    self.thumbs.alwaysBounceVertical=NO;self.thumbs.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;self.thumbs.accessibilityLabel=@"Danh sách ảnh";
+    [self.thumbs registerClass:VCImageCell.class forCellWithReuseIdentifier:@"image"];
+    self.gridHeight=[self.thumbs.heightAnchor constraintEqualToConstant:0];self.gridHeight.active=YES;
     UIStackView *edits=[[UIStackView alloc] initWithArrangedSubviews:@[[self button:@"Xoay" action:@selector(rotate)],
         [self button:@"Lật" action:@selector(mirror)],[self button:@"Cắt" action:@selector(crop)]]];edits.distribution=UIStackViewDistributionFillEqually;
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[[self row:@"Bật ứng dụng" control:self.enabled],
-        [self row:@"Chọn nhiều ảnh" control:self.multiple],self.target,self.status,self.preview,self.thumbScroll,edits]];
+        [self row:@"Chọn nhiều ảnh" control:self.multiple],self.target,self.status,self.preview,self.thumbs,edits]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];[scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
@@ -154,8 +187,76 @@
 }
 - (void)switches {
     if(self.busy)return;
-    BOOL enabled=self.enabled.on,multiple=self.multiple.on;
-    [self updateState:^(NSMutableDictionary *state){state[@"enabled"]=@(enabled);state[@"multiple"]=@(multiple);}];
+    BOOL enabled=self.enabled.on;
+    [self updateState:^(NSMutableDictionary *state){state[@"enabled"]=@(enabled);}];
+}
+- (void)multipleChanged {
+    if(self.busy)return;
+    BOOL multiple=self.multiple.on;NSString *current=[self.activeID copy];
+    self.busy=YES;++self.refreshGeneration;++self.renderGeneration;
+    [self.displayQueue cancelAllOperations];[self.prepareQueue cancelAllOperations];
+    [self.pendingThumbs removeAllObjects];[self updateBusyUI];
+    dispatch_async(self.worker,^{
+        BOOL ok=[VCStore setMultiple:multiple currentIdentifier:current];
+        dispatch_async(dispatch_get_main_queue(),^{
+            self.busy=NO;
+            if(ok && !multiple){self.activeID=nil;[self.imageCache removeAllObjects];[self.imageVersions removeAllObjects];}
+            [self refresh];if(!ok)[self message:@"Không đổi được chế độ chọn ảnh. Ảnh cũ vẫn được giữ."];
+        });
+    });
+}
+- (BOOL)importing {return self.importSession && !self.importSession.finished;}
+- (NSUInteger)gridCount {return self.showingImportGrid?self.importSession.total:self.displayedIDs.count;}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];[self layoutImageGrid];
+}
+- (void)layoutImageGrid {
+    CGFloat width=self.thumbs.bounds.size.width;if(width<=0)return;
+    VCGridGeometry geometry=VCGridGeometryForWidth(width,[self gridCount]);
+    CGFloat side=geometry.side;
+    UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.thumbs.collectionViewLayout;
+    if(fabs(layout.itemSize.width-side)>.5){layout.itemSize=CGSizeMake(side,side);[layout invalidateLayout];}
+    CGFloat height=geometry.height;
+    if(fabs(self.gridHeight.constant-height)>.5)self.gridHeight.constant=height;
+}
+- (NSInteger)collectionView:(UICollectionView *)view numberOfItemsInSection:(NSInteger)section {return (NSInteger)[self gridCount];}
+- (UICollectionViewCell *)collectionView:(UICollectionView *)view cellForItemAtIndexPath:(NSIndexPath *)path {
+    VCImageCell *cell=[view dequeueReusableCellWithReuseIdentifier:@"image" forIndexPath:path];
+    NSUInteger index=path.item;BOOL importing=self.showingImportGrid;
+    NSDictionary *entry=importing?self.importItems[@(index)]:nil;
+    NSString *identifier=importing?entry[@"id"]:self.displayedIDs[index];
+    cell.identifier=identifier;cell.picture.image=identifier?[self.imageCache objectForKey:[self cacheKey:identifier limit:256]]:nil;
+    NSString *suffix=importing?([self.importFailures containsObject:@(index)]?@" ×":entry?@"":@"…"):@"";
+    cell.number.text=[NSString stringWithFormat:@"%lu%@",(unsigned long)index+1,suffix];
+    BOOL selected=importing?self.importSession.previewIndex==index:[identifier isEqualToString:self.activeID];
+    cell.contentView.layer.borderColor=selected?UIColor.systemBlueColor.CGColor:UIColor.separatorColor.CGColor;
+    cell.accessibilityLabel=[NSString stringWithFormat:@"Ảnh %lu%@",(unsigned long)index+1,selected?@", đang chọn":@""];
+    cell.contentView.tag=(NSInteger)index;
+    if(!cell.contentView.gestureRecognizers.count)[cell.contentView addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(order:)]];
+    if(identifier && !cell.picture.image)[self requestThumbnail:identifier fallback:entry[@"path"] index:index];
+    return cell;
+}
+- (void)collectionView:(UICollectionView *)view didSelectItemAtIndexPath:(NSIndexPath *)path {
+    if(self.busy || self.showingImportGrid)return;NSUInteger index=path.item;if(index>=self.displayedIDs.count)return;
+    NSString *identifier=self.displayedIDs[index];self.activeID=identifier;
+    [self updateState:^(NSMutableDictionary *state){
+        NSUInteger current=[state[@"images"] indexOfObject:identifier];if(current==NSNotFound)return;
+        state[@"start"]=@(current);state[@"cursors"]=@{};
+    }];
+}
+- (void)requestThumbnail:(NSString *)identifier fallback:(NSString *)fallback index:(NSUInteger)index {
+    NSString *key=[self cacheKey:identifier limit:256];if(self.pendingThumbs[key])return;
+    NSUInteger generation=self.renderGeneration;self.pendingThumbs[key]=@(generation);
+    [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
+        NSURL *url=[VCStore imageURLForID:identifier];if(!url && fallback)url=[NSURL fileURLWithPath:fallback];
+        CGImageRef cg=VCCreateThumbnail(url,256);UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
+        if(image)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(generation!=self.renderGeneration)return;[self.pendingThumbs removeObjectForKey:key];
+            VCImageCell *cell=(VCImageCell *)[self.thumbs cellForItemAtIndexPath:[NSIndexPath indexPathForItem:index inSection:0]];
+            if([cell.identifier isEqualToString:identifier])cell.picture.image=image;
+        });
+    }}];
 }
 - (NSString *)cacheKey:(NSString *)identifier limit:(NSUInteger)limit {
     return [NSString stringWithFormat:@"%@:%@:%lu",identifier,self.imageVersions[identifier] ?: @0,(unsigned long)limit];
@@ -181,26 +282,14 @@
     });
 }
 - (void)renderState:(NSDictionary *)state {
+    self.showingImportGrid=NO;self.importItems=nil;self.importFailures=nil;
     self.stateSnapshot=state;NSArray<NSString *> *ids=state[@"images"] ?: @[];
     self.enabled.on=[state[@"enabled"] boolValue];self.multiple.on=[state[@"multiple"] boolValue];
     [self updateBusyUI];
     [self.target setTitle:[NSString stringWithFormat:@"Chọn app target · %lu app",(unsigned long)[state[@"targets"] count]] forState:UIControlStateNormal];
     if(!self.activeID || ![ids containsObject:self.activeID])self.activeID=ids.firstObject;
     [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];NSUInteger generation=++self.renderGeneration;
-    BOOL changed=![self.displayedIDs isEqualToArray:ids];
-    if(changed) {
-        self.displayedIDs=nil;
-        for(UIView *v in self.thumbs.arrangedSubviews){[self.thumbs removeArrangedSubview:v];[v removeFromSuperview];}
-        for(NSUInteger index=0;index<ids.count;index++) {
-            UIButton *button=[UIButton buttonWithType:UIButtonTypeCustom];button.tag=index;
-            button.imageView.contentMode=UIViewContentModeScaleAspectFit;button.layer.borderWidth=2;
-            button.accessibilityLabel=[NSString stringWithFormat:@"Ảnh %lu",(unsigned long)index+1];
-            [button addTarget:self action:@selector(select:) forControlEvents:UIControlEventTouchUpInside];
-            [button addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(order:)]];
-            [button.widthAnchor constraintEqualToConstant:88].active=YES;[self.thumbs addArrangedSubview:button];
-        }
-        self.displayedIDs=[ids copy];
-    }
+    self.displayedIDs=[ids copy];
     // Queue the active preview first. Thumbnails never use the 1600px output image.
     NSString *active=[self.activeID copy];
     self.preview.image=active?[self.imageCache objectForKey:[self cacheKey:active limit:1000]]:nil;
@@ -220,51 +309,7 @@
             });
         }}];
     }
-    [ids enumerateObjectsUsingBlock:^(NSString *identifier,NSUInteger index,BOOL *stop){
-        UIButton *button=(UIButton *)self.thumbs.arrangedSubviews[index];
-        button.layer.borderColor=[identifier isEqualToString:active]?UIColor.systemBlueColor.CGColor:UIColor.separatorColor.CGColor;
-    }];
-    [self loadVisibleThumbnails];
-}
-- (BOOL)thumbnailIsVisible:(NSUInteger)index {
-    CGFloat width=MAX(self.thumbScroll.bounds.size.width,self.view.bounds.size.width-32);
-    CGFloat left=MAX(0,self.thumbScroll.contentOffset.x-192),right=self.thumbScroll.contentOffset.x+width+192;
-    return (index+1)*96>=left && index*96<=right;
-}
-- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    if(scrollView==self.thumbScroll)[self loadVisibleThumbnails];
-}
-- (void)loadVisibleThumbnails {
-    if(self.displayedIDs.count!=self.thumbs.arrangedSubviews.count)return;
-    NSUInteger generation=self.renderGeneration;
-    [self.displayedIDs enumerateObjectsUsingBlock:^(NSString *identifier,NSUInteger index,BOOL *stop){
-        UIButton *button=(UIButton *)self.thumbs.arrangedSubviews[index];
-        if(![self thumbnailIsVisible:index]){[button setImage:nil forState:UIControlStateNormal];return;}
-        NSString *key=[self cacheKey:identifier limit:256];
-        UIImage *cached=[self.imageCache objectForKey:key];[button setImage:cached forState:UIControlStateNormal];
-        if(cached || self.pendingThumbs[key])return;
-        self.pendingThumbs[key]=@(generation);
-        [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
-            CGImageRef cg=VCCreateThumbnail([VCStore imageURLForID:identifier],256);
-            UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
-            if(image)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
-            dispatch_async(dispatch_get_main_queue(),^{
-                if(generation!=self.renderGeneration)return;
-                [self.pendingThumbs removeObjectForKey:key];
-                if([self thumbnailIsVisible:index])[button setImage:image forState:UIControlStateNormal];
-            });
-        }}];
-    }];
-}
-- (void)select:(UIButton *)button {
-    if(self.busy)return;NSArray *ids=self.stateSnapshot[@"images"];
-    NSInteger index=button.tag;if(index<0 || (NSUInteger)index>=ids.count)return;
-    NSString *identifier=ids[index];self.activeID=identifier;
-    [self updateState:^(NSMutableDictionary *state){
-        NSUInteger current=[state[@"images"] indexOfObject:identifier];
-        if(current==NSNotFound)return;
-        state[@"start"]=@(current);state[@"cursors"]=@{};
-    }];
+    [self.thumbs reloadData];[self layoutImageGrid];
 }
 - (void)choose {
     if(self.busy)return;
@@ -282,48 +327,38 @@
     PHPickerViewController *picker=[[PHPickerViewController alloc] initWithConfiguration:config];picker.delegate=self;[self presentViewController:picker animated:YES completion:nil];
 }
 - (void)beginImportDisplay:(VCImportSession *)session {
-    self.importSession=session;self.busy=YES;++self.refreshGeneration;++self.renderGeneration;
+    self.importSession=session;self.showingImportGrid=YES;self.busy=YES;++self.refreshGeneration;++self.renderGeneration;
     [self.displayQueue cancelAllOperations];[self.prepareQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];
     self.displayedIDs=nil;self.preview.image=nil;[self updateBusyUI];
-    for(UIView *view in self.thumbs.arrangedSubviews){[self.thumbs removeArrangedSubview:view];[view removeFromSuperview];}
-    for(NSUInteger index=0;index<session.total;index++) {
-        UIButton *button=[UIButton buttonWithType:UIButtonTypeCustom];button.tag=index;
-        [button setTitle:[NSString stringWithFormat:@"%lu…",(unsigned long)index+1] forState:UIControlStateNormal];
-        button.imageView.contentMode=UIViewContentModeScaleAspectFit;button.layer.borderWidth=2;
-        button.layer.borderColor=UIColor.separatorColor.CGColor;
-        [button.widthAnchor constraintEqualToConstant:88].active=YES;
-        [self.thumbs addArrangedSubview:button];
-    }
-    self.thumbScroll.contentOffset=CGPointZero;
+    self.importItems=[NSMutableDictionary dictionary];self.importFailures=[NSMutableSet set];
+    [self.thumbs reloadData];[self layoutImageGrid];self.thumbs.contentOffset=CGPointZero;
     self.status.text=[NSString stringWithFormat:@"Đang nhận 0/%lu ảnh từ thư viện…",(unsigned long)session.total];
     [session record:[NSString stringWithFormat:@"picker returned %lu items; file requests <= 6; display decoders <= 2; JPEG prefetch <= 2",(unsigned long)session.total]];
 }
 - (void)publishImportItem:(NSDictionary *)entry index:(NSUInteger)index session:(VCImportSession *)session {
     if(self.importSession!=session || session.finished)return;
-    session.completed++;if(entry)session.ready++;
+    session.completed++;if(entry){session.ready++;self.importItems[@(index)]=entry;}
+    else [self.importFailures addObject:@(index)];
     self.status.text=[NSString stringWithFormat:@"Đã nhận %lu/%lu ảnh · hoàn tất %lu yêu cầu",(unsigned long)session.ready,
         (unsigned long)session.total,(unsigned long)session.completed];
-    if(!entry){[(UIButton *)self.thumbs.arrangedSubviews[index] setTitle:@"Lỗi" forState:UIControlStateNormal];return;}
-    BOOL preview=session.previewIndex==NSNotFound || index<session.previewIndex;
+    NSUInteger previous=session.previewIndex;
+    BOOL preview=entry && (previous==NSNotFound || index<previous);
     if(preview)session.previewIndex=index;
-    NSString *identifier=entry[@"id"],*path=entry[@"path"];
-    NSString *thumbKey=[self cacheKey:identifier limit:256],*previewKey=[self cacheKey:identifier limit:1000];
+    NSMutableArray *paths=[NSMutableArray arrayWithObject:[NSIndexPath indexPathForItem:index inSection:0]];
+    if(preview && previous!=NSNotFound && previous!=index)[paths addObject:[NSIndexPath indexPathForItem:previous inSection:0]];
+    [self.thumbs reloadItemsAtIndexPaths:paths];
+    if(!preview)return;
+    NSString *identifier=entry[@"id"],*path=entry[@"path"],*key=[self cacheKey:entry[@"id"] limit:1000];
     [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
-        // The batch may have promoted staging while this operation was queued.
         NSURL *url=[VCStore imageURLForID:identifier] ?: [NSURL fileURLWithPath:path];
         NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
-        CGImageRef cg=VCCreateThumbnail(url,256);UIImage *thumb=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
-        UIImage *large=nil;
-        if(preview){cg=VCCreateThumbnail(url,1000);if(cg){large=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}}
-        if(thumb)[self.imageCache setObject:thumb forKey:thumbKey cost:(NSUInteger)(thumb.size.width*thumb.size.height*4)];
-        if(large)[self.imageCache setObject:large forKey:previewKey cost:(NSUInteger)(large.size.width*large.size.height*4)];
-        [session record:[NSString stringWithFormat:@"item %lu display decode %.1f ms thumb=%d preview=%d",(unsigned long)index+1,
-            (NSProcessInfo.processInfo.systemUptime-begin)*1000,thumb!=nil,large!=nil]];
+        CGImageRef cg=VCCreateThumbnail(url,1000);UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
+        if(image)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
+        [session record:[NSString stringWithFormat:@"item %lu preview decode %.1f ms ok=%d",(unsigned long)index+1,
+            (NSProcessInfo.processInfo.systemUptime-begin)*1000,image!=nil]];
         dispatch_async(dispatch_get_main_queue(),^{
             if(self.importSession!=session || session.finished)return;
-            UIButton *button=(UIButton *)self.thumbs.arrangedSubviews[index];
-            [button setTitle:thumb?nil:@"Lỗi ảnh" forState:UIControlStateNormal];[button setImage:thumb forState:UIControlStateNormal];
-            if(large && session.previewIndex==index){self.preview.image=large;[session record:[NSString stringWithFormat:@"item %lu preview assigned on main",(unsigned long)index+1]];}
+            if(image && session.previewIndex==index){self.preview.image=image;[session record:[NSString stringWithFormat:@"item %lu preview assigned on main",(unsigned long)index+1]];}
         });
     }}];
 }
@@ -489,7 +524,7 @@
     }});
 }
 - (void)order:(UILongPressGestureRecognizer *)gesture {
-    if(self.busy||gesture.state!=UIGestureRecognizerStateBegan)return;
+    if(self.busy||self.showingImportGrid||gesture.state!=UIGestureRecognizerStateBegan)return;
     NSInteger index=gesture.view.tag;NSArray *ids=self.stateSnapshot[@"images"];if(index<0 || (NSUInteger)index>=ids.count)return;NSString *identifier=ids[index];
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Sắp xếp ảnh" message:nil preferredStyle:UIAlertControllerStyleAlert];
     NSArray *titles=@[@"Đưa lên trước",@"Đưa xuống sau",@"Xóa ảnh"];

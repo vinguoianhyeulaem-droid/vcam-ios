@@ -1,13 +1,23 @@
 {
-  "version": "0.2.2",
-  "parent": "0.2.1 fast import",
-  "sequence_test": "15 assertions passed",
-  "shell_syntax": "passed",
-  "plist_parse": "passed",
-  "objc_delimiter_balance": "passed; not compilation",
-  "shared_daemon_tweak": "byte-identical to 0.2.1",
-  "native_image_tests": "not run: Apple SDK unavailable",
-  "ios_build": "not run: Apple SDK/clang unavailable",
-  "iphone_speed_ram": "not measured",
-  "new_behavior": "progressive temporary previews, max 6 file requests, per-stage in-app timing"
+  "version": "0.2.3",
+  "parent": "0.2.2 progressive",
+  "checks": {
+    "grid_geometry": "48 width/count cases + 3 edge checks passed; production C helper",
+    "sequence": "15 assertions passed",
+    "shell_plist": "passed",
+    "objc_delimiters": "passed, not compilation",
+    "daemon_tweak_crop": "byte-identical to 0.2.2",
+    "native_store_mode_tests": "provided, not run",
+    "ios_build_ui": "not run",
+    "apple_tools": {
+      "clang": false,
+      "xcrun": false
+    }
+  },
+  "behavior": {
+    "multi_off": "clear stored images and cursor; preserve power and target",
+    "multi_on": "move current ID to list index 0; no resurrection when empty",
+    "grid": "reusable square cells, adaptive columns, max 3 visible rows; scroll for more",
+    "selection_limit": "unlimited in multiple mode"
+  }
 }

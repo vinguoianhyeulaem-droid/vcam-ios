@@ -99,6 +99,25 @@ int main(void) {
         Check([VCTestStore dataForID:@"../state"]==nil,@"invalid identifier rejected");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"images"]=@[];}],@"clear selection");
         Check(!Exists(legacy,@".jpg"),@"clear removes legacy JPEG");
+        NSString *a=NSUUID.UUID.UUIDString,*b=NSUUID.UUID.UUIDString;
+        Check([VCTestStore saveImage:edited identifier:a] && [VCTestStore saveImage:edited identifier:b],@"mode fixtures");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"images"]=@[a,b];s[@"multiple"]=@NO;
+            s[@"enabled"]=@YES;s[@"targets"]=@[@"kept.target"];s[@"start"]=@1;s[@"cursors"]=@{@"kept.target":@1};}],@"mode initial state");
+        Check([VCTestStore setMultiple:YES currentIdentifier:b],@"enable multi");
+        NSDictionary *mode=[VCTestStore state];
+        Check([mode[@"images"] isEqualToArray:@[b,a]],@"current becomes physical first image");
+        Check([mode[@"start"] unsignedIntegerValue]==0 && [mode[@"cursors"] count]==0,@"mode resets sequence");
+        Check([mode[@"enabled"] boolValue] && [mode[@"targets"] isEqualToArray:@[@"kept.target"]],@"mode preserves power and target");
+        Check([VCTestStore setMultiple:NO currentIdentifier:b],@"disable multi");
+        mode=[VCTestStore state];
+        Check(![mode[@"multiple"] boolValue] && [mode[@"images"] count]==0,@"disable clears all image IDs");
+        Check(!Exists(a,@".jpg") && !Exists(b,@".jpg"),@"disable deletes stored images");
+        Check([VCTestStore setMultiple:YES currentIdentifier:nil] && [[VCTestStore state][@"images"] count]==0,@"enable empty does not resurrect deleted images");
+        NSString *single=NSUUID.UUID.UUIDString;
+        Check([VCTestStore saveImage:edited identifier:single],@"single fixture");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"multiple"]=@NO;s[@"images"]=@[single];}],@"single mode image");
+        Check([VCTestStore setMultiple:YES currentIdentifier:single] && [[VCTestStore state][@"images"] isEqualToArray:@[single]],@"single image retained once at index zero");
+        Check([VCTestStore setMultiple:NO currentIdentifier:nil] && !Exists(single,@".jpg"),@"clear single with no active ID");
         [[NSFileManager defaultManager] removeItemAtPath:testRoot error:nil];
         NSLog(@"PASS: %lu native storage/image assertions",(unsigned long)checks);
     }

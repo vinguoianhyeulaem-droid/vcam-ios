@@ -1,5 +1,3 @@
-# VCAM iOS 0.2.2
+# VCAM iOS 0.2.3
 
-Đọc PROGRESSIVE_IMPORT.md để áp dụng và lấy Nhật ký nhập ảnh ngay trong app. Bản này hiển thị từng ảnh trước khi cả batch hoàn tất, cho tối đa sáu yêu cầu file đồng thời, giữ hai tác vụ decode giao diện. Chưa xác nhận build iOS/hiệu năng trên thiết bị.
-
-FAST_IMPORT.md là tài liệu nền của 0.2.1; các khác biệt 0.2.2 được ghi trong PROGRESSIVE_IMPORT.md.
+Đọc GRID_AND_MODES.md cho hai thay đổi mới. Có đầy đủ source, nhập ảnh progressive, nhật ký, cache và hook của các bản trước. Các tài liệu FAST_IMPORT.md và PROGRESSIVE_IMPORT.md mô tả lịch sử 0.2.1/0.2.2. Chưa xác nhận build iOS và UI trên máy thật cho 0.2.3.

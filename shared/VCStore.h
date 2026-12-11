@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 @interface VCStore : NSObject
 + (NSDictionary *)state;
++ (BOOL)setMultiple:(BOOL)multiple currentIdentifier:(NSString *)identifier;
 + (BOOL)update:(void (^)(NSMutableDictionary *state))block;
 + (NSString *)directory;
 // Source for ImageIO previews. Original import or legacy/edited JPEG; no decode.

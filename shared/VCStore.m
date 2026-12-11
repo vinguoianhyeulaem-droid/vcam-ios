@@ -63,6 +63,17 @@
     } @finally {flock(fd,LOCK_UN);close(fd);}
     return ok;
 }
++ (BOOL)setMultiple:(BOOL)multiple currentIdentifier:(NSString *)identifier {
+    return [self update:^(NSMutableDictionary *s){
+        s[@"multiple"]=@(multiple);
+        NSMutableArray *images=multiple?[s[@"images"] mutableCopy]:[NSMutableArray array];
+        if(!images)images=[NSMutableArray array];
+        if(multiple && identifier && [images containsObject:identifier]) {
+            [images removeObject:identifier];[images insertObject:identifier atIndex:0];
+        }
+        s[@"images"]=images;s[@"start"]=@0;s[@"cursors"]=@{};
+    }];
+}
 + (BOOL)commitImportedFiles:(NSArray<NSDictionary *> *)entries append:(BOOL)append {
     if(!entries.count)return NO;
     int fd=[self lock];if(fd<0)return NO;
