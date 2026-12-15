@@ -89,6 +89,7 @@ static CVPixelBufferRef VCCreateScaledPixelBuffer(NSData *jpeg, size_t width, si
     CIImage *ciImg = [CIImage imageWithCGImage:uiImg.CGImage];
     if (!ciImg) return NULL;
 
+    // Apply EXIF/UIImage orientation if needed before scaling.
     CGImagePropertyOrientation exifOrient = kCGImagePropertyOrientationUp;
     switch (uiImg.imageOrientation) {
         case UIImageOrientationUp: exifOrient = kCGImagePropertyOrientationUp; break;
@@ -109,7 +110,7 @@ static CVPixelBufferRef VCCreateScaledPixelBuffer(NSData *jpeg, size_t width, si
 
     CGFloat scaleX = (CGFloat)width / extent.size.width;
     CGFloat scaleY = (CGFloat)height / extent.size.height;
-    ciImg = [ciImg imageByTransformBy:CGAffineTransformMakeScale(scaleX, scaleY)];
+    ciImg = [ciImg imageByApplyingTransform:CGAffineTransformMakeScale(scaleX, scaleY)];
     ciImg = [ciImg imageByCroppingToRect:CGRectMake(0, 0, width, height)];
 
     NSDictionary *attrs = @{
