@@ -1,4 +1,6 @@
+#pragma once
 #import <Foundation/Foundation.h>
+
 @interface VCStore : NSObject
 + (NSDictionary *)state;
 + (BOOL)setMultiple:(BOOL)multiple currentIdentifier:(NSString *)identifier;
