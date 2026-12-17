@@ -6,6 +6,21 @@
 #import <PhotosUI/PhotosUI.h>
 #import <ImageIO/ImageIO.h>
 #import <objc/message.h>
+// Kích thước tối đa (px) của thumbnail trong lưới.
+static const NSUInteger VCThumbLimit=320;
+// Tạo thumbnail từ dữ liệu ảnh (dùng khi file trong store chưa sẵn sàng). Trả về +1 retained.
+static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
+    if(!data.length)return NULL;
+    CGImageSourceRef source=CGImageSourceCreateWithData((__bridge CFDataRef)data,NULL);
+    if(!source)return NULL;
+    NSDictionary *options=@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+        (id)kCGImageSourceCreateThumbnailWithTransform:@YES,
+        (id)kCGImageSourceShouldCacheImmediately:@YES,
+        (id)kCGImageSourceThumbnailMaxPixelSize:@(limit)};
+    CGImageRef image=CGImageSourceCreateThumbnailAtIndex(source,0,(__bridge CFDictionaryRef)options);
+    CFRelease(source);
+    return image;
+}
 // One immutable identity per import; all UI callbacks must match it.
 @interface VCImportSession : NSObject
 @property(nonatomic,assign) NSTimeInterval started;
@@ -42,7 +57,7 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     if((self=[super initWithFrame:frame])) {
         self.contentView.backgroundColor=UIColor.secondarySystemBackgroundColor;
-        self.contentView.layer.borderWidth=2;self.contentView.layer.cornerRadius=6;self.contentView.clipsToBounds=YES;
+        self.contentView.layer.borderWidth=2;self.contentView.layer.cornerRadius=10;self.contentView.clipsToBounds=YES;
         self.picture=[UIImageView new];self.picture.contentMode=UIViewContentModeScaleAspectFit;
         self.picture.translatesAutoresizingMaskIntoConstraints=NO;[self.contentView addSubview:self.picture];
         self.number=[UILabel new];self.number.textColor=UIColor.whiteColor;
@@ -258,7 +273,7 @@
     NSUInteger index=path.item;BOOL importing=self.showingImportGrid;
     NSDictionary *entry=importing?self.importItems[@(index)]:nil;
     NSString *identifier=importing?entry[@"id"]:self.displayedIDs[index];
-    cell.identifier=identifier;cell.picture.image=identifier?[self.imageCache objectForKey:[self cacheKey:identifier limit:256]]:nil;
+    cell.identifier=identifier;cell.picture.image=identifier?[self.imageCache objectForKey:[self cacheKey:identifier limit:VCThumbLimit]]:nil;
     NSString *suffix=importing?([self.importFailures containsObject:@(index)]?@" ×":entry?@"":@"…"):@"";
     cell.number.text=[NSString stringWithFormat:@"%lu%@",(unsigned long)index+1,suffix];
     BOOL selected=importing?self.importSession.previewIndex==index:[identifier isEqualToString:self.activeID];
@@ -275,11 +290,14 @@
     [self openPhoto:identifier number:index+1];
 }
 - (void)requestThumbnail:(NSString *)identifier fallback:(NSString *)fallback index:(NSUInteger)index {
-    NSString *key=[self cacheKey:identifier limit:256];if(self.pendingThumbs[key])return;
+    NSString *key=[self cacheKey:identifier limit:VCThumbLimit];if(self.pendingThumbs[key])return;
     NSUInteger generation=self.renderGeneration;self.pendingThumbs[key]=@(generation);
     [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
         NSURL *url=[VCStore imageURLForID:identifier];if(!url && fallback)url=[NSURL fileURLWithPath:fallback];
-        CGImageRef cg=VCCreateThumbnail(url,256);UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
+        CGImageRef cg=url?VCCreateThumbnail(url,VCThumbLimit):NULL;
+        // File trong store chưa sẵn sàng: đọc qua dataForID (cùng đường mà lúc chạm vào ảnh dùng).
+        if(!cg)cg=VCThumbnailFromData([VCStore dataForID:identifier],VCThumbLimit);
+        UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
         if(image)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
         dispatch_async(dispatch_get_main_queue(),^{
             if(generation!=self.renderGeneration)return;[self.pendingThumbs removeObjectForKey:key];
