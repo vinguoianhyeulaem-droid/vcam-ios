@@ -63,6 +63,43 @@
 }
 - (void)prepareForReuse {[super prepareForReuse];self.picture.image=nil;self.identifier=nil;self.number.text=nil;}
 @end
+@interface VCPhotoEditor : UIViewController
+@property(nonatomic,strong) UIImage *original;
+@property(nonatomic,strong) UIImageView *picture;
+@property(nonatomic,copy) void (^completion)(UIImage *);
+@end
+@implementation VCPhotoEditor
+- (void)viewDidLoad {
+    [super viewDidLoad];self.view.backgroundColor=UIColor.systemBackgroundColor;
+    self.picture=[UIImageView new];self.picture.image=self.original;self.picture.contentMode=UIViewContentModeScaleAspectFit;
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.picture]];
+    stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
+    NSArray *titles=@[@"Xoay trái",@"Xoay phải",@"Lật ngang",@"Lật dọc",@"Cắt",@"Khôi phục"];
+    for(NSUInteger i=0;i<titles.count;i+=2){
+        UIStackView *row=[UIStackView new];row.distribution=UIStackViewDistributionFillEqually;
+        for(NSUInteger j=i;j<i+2;j++){UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];[button setTitle:titles[j] forState:UIControlStateNormal];button.tag=j;[button addTarget:self action:@selector(edit:) forControlEvents:UIControlEventTouchUpInside];[row addArrangedSubview:button];}
+        [row.heightAnchor constraintEqualToConstant:44].active=YES;[stack addArrangedSubview:row];
+    }
+    [self.view addSubview:stack];UILayoutGuide *g=self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:12],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16]]];
+    self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Đóng" style:UIBarButtonItemStylePlain target:self action:@selector(close)];
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Lưu" style:UIBarButtonItemStyleDone target:self action:@selector(save)];
+}
+- (void)close {[self dismissViewControllerAnimated:YES completion:nil];}
+- (void)save {UIImage *image=self.picture.image;void (^done)(UIImage *)=self.completion;[self dismissViewControllerAnimated:YES completion:^{if(done && image!=self.original)done(image);}];}
+- (void)edit:(UIButton *)sender {
+    UIImage *image=self.picture.image;if(!image)return;
+    if(sender.tag==5){self.picture.image=self.original;return;}
+    if(sender.tag==4){VCCropController *crop=[VCCropController new];crop.image=image;__weak typeof(self) weakSelf=self;crop.completion=^(UIImage *result){weakSelf.picture.image=result;};[self presentViewController:[[UINavigationController alloc] initWithRootViewController:crop] animated:YES completion:nil];return;}
+    CGSize size=image.size;BOOL rotate=sender.tag<2;CGSize out=rotate?CGSizeMake(size.height,size.width):size;
+    UIGraphicsBeginImageContextWithOptions(out,NO,image.scale);CGContextRef ctx=UIGraphicsGetCurrentContext();
+    if(sender.tag==0){CGContextTranslateCTM(ctx,0,out.height);CGContextRotateCTM(ctx,-M_PI_2);}
+    else if(sender.tag==1){CGContextTranslateCTM(ctx,out.width,0);CGContextRotateCTM(ctx,M_PI_2);}
+    else if(sender.tag==2){CGContextTranslateCTM(ctx,size.width,0);CGContextScaleCTM(ctx,-1,1);}
+    else {CGContextTranslateCTM(ctx,0,size.height);CGContextScaleCTM(ctx,1,-1);}
+    [image drawInRect:(CGRect){CGPointZero,size}];UIImage *result=UIGraphicsGetImageFromCurrentImageContext();UIGraphicsEndImageContext();if(result)self.picture.image=result;
+}
+@end
 @interface VCTargets : UITableViewController
 @property(nonatomic,strong) NSArray<NSDictionary *> *apps;
 @property(nonatomic,strong) NSMutableSet<NSString *> *selected;
@@ -92,7 +129,7 @@
 @property(nonatomic,strong) UISwitch *enabled;
 @property(nonatomic,strong) UISwitch *multiple;
 @property(nonatomic,strong) UIButton *target;
-@property(nonatomic,strong) UIImageView *preview;
+
 @property(nonatomic,strong) UICollectionView *thumbs;
 @property(nonatomic,strong) NSLayoutConstraint *gridHeight;
 @property(nonatomic,assign) BOOL showingImportGrid;
@@ -143,8 +180,6 @@
     [self.enabled addTarget:self action:@selector(switches) forControlEvents:UIControlEventValueChanged];
     [self.multiple addTarget:self action:@selector(multipleChanged) forControlEvents:UIControlEventValueChanged];
     self.target=[self button:@"Chọn app target" action:@selector(targets)];
-    self.preview=[UIImageView new];self.preview.contentMode=UIViewContentModeScaleAspectFit;
-    [self.preview.heightAnchor constraintEqualToConstant:280].active=YES;
     self.status=[UILabel new];self.status.numberOfLines=0;self.status.font=[UIFont systemFontOfSize:13];self.status.textColor=UIColor.secondaryLabelColor;
     UICollectionViewFlowLayout *grid=[UICollectionViewFlowLayout new];
     grid.minimumInteritemSpacing=8;grid.minimumLineSpacing=8;grid.itemSize=CGSizeMake(88,88);
@@ -153,10 +188,8 @@
     self.thumbs.alwaysBounceVertical=NO;self.thumbs.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;self.thumbs.accessibilityLabel=@"Danh sách ảnh";
     [self.thumbs registerClass:VCImageCell.class forCellWithReuseIdentifier:@"image"];
     self.gridHeight=[self.thumbs.heightAnchor constraintEqualToConstant:0];self.gridHeight.active=YES;
-    UIStackView *edits=[[UIStackView alloc] initWithArrangedSubviews:@[[self button:@"Xoay" action:@selector(rotate)],
-        [self button:@"Lật" action:@selector(mirror)],[self button:@"Cắt" action:@selector(crop)]]];edits.distribution=UIStackViewDistributionFillEqually;
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[[self row:@"Bật ứng dụng" control:self.enabled],
-        [self row:@"Chọn nhiều ảnh" control:self.multiple],self.target,self.status,self.preview,self.thumbs,edits]];
+        [self row:@"Chọn nhiều ảnh" control:self.multiple],self.target,self.status,self.thumbs]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];[scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
@@ -238,11 +271,8 @@
 }
 - (void)collectionView:(UICollectionView *)view didSelectItemAtIndexPath:(NSIndexPath *)path {
     if(self.busy || self.showingImportGrid)return;NSUInteger index=path.item;if(index>=self.displayedIDs.count)return;
-    NSString *identifier=self.displayedIDs[index];self.activeID=identifier;
-    [self updateState:^(NSMutableDictionary *state){
-        NSUInteger current=[state[@"images"] indexOfObject:identifier];if(current==NSNotFound)return;
-        state[@"start"]=@(current);state[@"cursors"]=@{};
-    }];
+    NSString *identifier=self.displayedIDs[index];
+    [self openPhoto:identifier number:index+1];
 }
 - (void)requestThumbnail:(NSString *)identifier fallback:(NSString *)fallback index:(NSUInteger)index {
     NSString *key=[self cacheKey:identifier limit:256];if(self.pendingThumbs[key])return;
@@ -260,14 +290,6 @@
 }
 - (NSString *)cacheKey:(NSString *)identifier limit:(NSUInteger)limit {
     return [NSString stringWithFormat:@"%@:%@:%lu",identifier,self.imageVersions[identifier] ?: @0,(unsigned long)limit];
-}
-- (void)showDimensions:(NSDictionary *)dimensions count:(NSUInteger)count {
-    if(self.busy)return;
-    if(!count){self.status.text=@"Chọn ảnh để xem trước";return;}
-    if(!dimensions){self.status.text=[NSString stringWithFormat:@"%lu ảnh · Đang tải xem trước…",(unsigned long)count];return;}
-    double w=[dimensions[@"width"] doubleValue],h=[dimensions[@"height"] doubleValue];
-    self.status.text=[NSString stringWithFormat:@"%lu ảnh · %@ · %.0f × %.0f\nChạm ảnh để bắt đầu từ ảnh đó; giữ để sắp xếp.",
-        (unsigned long)count,w>h?@"Ngang":w<h?@"Dọc":@"Vuông",w,h];
 }
 - (void)refresh {
     if(self.importSession && !self.importSession.finished)return;
@@ -288,27 +310,9 @@
     [self updateBusyUI];
     [self.target setTitle:[NSString stringWithFormat:@"Chọn app target · %lu app",(unsigned long)[state[@"targets"] count]] forState:UIControlStateNormal];
     if(!self.activeID || ![ids containsObject:self.activeID])self.activeID=ids.firstObject;
-    [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];NSUInteger generation=++self.renderGeneration;
+    [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];++self.renderGeneration;
     self.displayedIDs=[ids copy];
-    // Queue the active preview first. Thumbnails never use the 1600px output image.
-    NSString *active=[self.activeID copy];
-    self.preview.image=active?[self.imageCache objectForKey:[self cacheKey:active limit:1000]]:nil;
-    if(self.preview.image && self.importSession.finished)[self.importSession record:@"final cached preview assigned on main"];
-    [self showDimensions:nil count:ids.count];
-    if(active) {
-        NSString *key=[self cacheKey:active limit:1000];
-        [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
-            NSURL *url=[VCStore imageURLForID:active];NSDictionary *dimensions=VCImageDimensions(url);
-            UIImage *image=[self.imageCache objectForKey:key];
-            if(!image){CGImageRef cg=VCCreateThumbnail(url,1000);if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);
-                [self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];}}
-            dispatch_async(dispatch_get_main_queue(),^{
-                if(generation!=self.renderGeneration || ![active isEqualToString:self.activeID])return;
-                self.preview.image=image;[self showDimensions:dimensions count:ids.count];
-                if(image && self.importSession.finished)[self.importSession record:@"final preview assigned on main"];
-            });
-        }}];
-    }
+    self.status.text=ids.count?[NSString stringWithFormat:@"%lu ảnh · Chạm để xem và chỉnh sửa, giữ để sắp xếp.",(unsigned long)ids.count]:@"Chọn ảnh để bắt đầu";
     [self.thumbs reloadData];[self layoutImageGrid];
 }
 - (void)choose {
@@ -329,7 +333,7 @@
 - (void)beginImportDisplay:(VCImportSession *)session {
     self.importSession=session;self.showingImportGrid=YES;self.busy=YES;++self.refreshGeneration;++self.renderGeneration;
     [self.displayQueue cancelAllOperations];[self.prepareQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];
-    self.displayedIDs=nil;self.preview.image=nil;[self updateBusyUI];
+    self.displayedIDs=nil;[self updateBusyUI];
     self.importItems=[NSMutableDictionary dictionary];self.importFailures=[NSMutableSet set];
     [self.thumbs reloadData];[self layoutImageGrid];self.thumbs.contentOffset=CGPointZero;
     self.status.text=[NSString stringWithFormat:@"Đang nhận 0/%lu ảnh từ thư viện…",(unsigned long)session.total];
@@ -347,20 +351,7 @@
     NSMutableArray *paths=[NSMutableArray arrayWithObject:[NSIndexPath indexPathForItem:index inSection:0]];
     if(preview && previous!=NSNotFound && previous!=index)[paths addObject:[NSIndexPath indexPathForItem:previous inSection:0]];
     [self.thumbs reloadItemsAtIndexPaths:paths];
-    if(!preview)return;
-    NSString *identifier=entry[@"id"],*path=entry[@"path"],*key=[self cacheKey:entry[@"id"] limit:1000];
-    [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
-        NSURL *url=[VCStore imageURLForID:identifier] ?: [NSURL fileURLWithPath:path];
-        NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
-        CGImageRef cg=VCCreateThumbnail(url,1000);UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
-        if(image)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
-        [session record:[NSString stringWithFormat:@"item %lu preview decode %.1f ms ok=%d",(unsigned long)index+1,
-            (NSProcessInfo.processInfo.systemUptime-begin)*1000,image!=nil]];
-        dispatch_async(dispatch_get_main_queue(),^{
-            if(self.importSession!=session || session.finished)return;
-            if(image && session.previewIndex==index){self.preview.image=image;[session record:[NSString stringWithFormat:@"item %lu preview assigned on main",(unsigned long)index+1]];}
-        });
-    }}];
+
 }
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
     if(!results.count){[picker dismissViewControllerAnimated:YES completion:nil];return;}
@@ -471,6 +462,18 @@
     [a addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){NSString *identifier=[a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if(identifier.length && ![identifier hasPrefix:@"com.apple."])[self updateState:^(NSMutableDictionary *s){s[@"targets"]=@[identifier];s[@"cursors"]=@{};}];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
+}
+- (void)openPhoto:(NSString *)identifier number:(NSUInteger)number {
+    self.busy=YES;[self updateBusyUI];
+    dispatch_async(self.worker,^{@autoreleasepool {
+        UIImage *image=[UIImage imageWithData:[VCStore dataForID:identifier]];
+        dispatch_async(dispatch_get_main_queue(),^{
+            self.busy=NO;[self refresh];if(!image){[self message:@"Không đọc được ảnh."];return;}
+            VCPhotoEditor *editor=[VCPhotoEditor new];editor.title=[NSString stringWithFormat:@"Ảnh %lu",(unsigned long)number];editor.original=image;
+            __weak typeof(self) weakSelf=self;editor.completion=^(UIImage *result){[weakSelf persist:result identifier:identifier];};
+            [self presentViewController:[[UINavigationController alloc] initWithRootViewController:editor] animated:YES completion:nil];
+        });
+    }});
 }
 - (void)finishEdit:(BOOL)ok identifier:(NSString *)identifier {
     self.busy=NO;
