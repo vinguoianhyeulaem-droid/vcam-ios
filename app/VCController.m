@@ -6,12 +6,11 @@
 #import <PhotosUI/PhotosUI.h>
 #import <ImageIO/ImageIO.h>
 #import <objc/message.h>
-// Kích thước tối đa (px) của thumbnail trong lưới.
+// Kích thước tối đa (px) của thumbnail: lưới nhỏ (chọn nhiều ảnh) và ảnh lớn (chế độ 1 ảnh).
 static const NSUInteger VCThumbLimit=320;
-// Tạo thumbnail từ dữ liệu ảnh (dùng khi file trong store chưa sẵn sàng). Trả về +1 retained.
-static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
-    if(!data.length)return NULL;
-    CGImageSourceRef source=CGImageSourceCreateWithData((__bridge CFDataRef)data,NULL);
+static const NSUInteger VCSingleLimit=1280;
+// Giải mã thumbnail NGAY (không lazy) để ảnh không bị trống khi file nguồn bị xóa/đổi sau đó. Trả về +1 retained.
+static CGImageRef VCThumbnailFromSource(CGImageSourceRef source,NSUInteger limit) {
     if(!source)return NULL;
     NSDictionary *options=@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
         (id)kCGImageSourceCreateThumbnailWithTransform:@YES,
@@ -20,6 +19,14 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     CGImageRef image=CGImageSourceCreateThumbnailAtIndex(source,0,(__bridge CFDictionaryRef)options);
     CFRelease(source);
     return image;
+}
+static CGImageRef VCThumbnailFromURL(NSURL *url,NSUInteger limit) {
+    if(!url)return NULL;
+    return VCThumbnailFromSource(CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL),limit);
+}
+static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
+    if(!data.length)return NULL;
+    return VCThumbnailFromSource(CGImageSourceCreateWithData((__bridge CFDataRef)data,NULL),limit);
 }
 // One immutable identity per import; all UI callbacks must match it.
 @interface VCImportSession : NSObject
@@ -258,13 +265,21 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];[self layoutImageGrid];
 }
+- (NSUInteger)thumbLimit {return self.multiple.on?VCThumbLimit:VCSingleLimit;}
 - (void)layoutImageGrid {
     CGFloat width=self.thumbs.bounds.size.width;if(width<=0)return;
-    VCGridGeometry geometry=VCGridGeometryForWidth(width,[self gridCount]);
-    CGFloat side=geometry.side;
+    NSUInteger count=[self gridCount];
+    CGSize item;CGFloat height;
+    if(self.multiple.on) {
+        // Chọn nhiều ảnh: lưới 3 cột.
+        VCGridGeometry geometry=VCGridGeometryForWidth(width,count);
+        item=CGSizeMake(geometry.side,geometry.side);height=geometry.height;
+    } else {
+        // Chế độ 1 ảnh: hiện ảnh to, rộng hết chiều ngang.
+        item=CGSizeMake(width,floor(width*1.2));height=count?item.height:0;
+    }
     UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.thumbs.collectionViewLayout;
-    if(fabs(layout.itemSize.width-side)>.5){layout.itemSize=CGSizeMake(side,side);[layout invalidateLayout];}
-    CGFloat height=geometry.height;
+    if(fabs(layout.itemSize.width-item.width)>.5 || fabs(layout.itemSize.height-item.height)>.5){layout.itemSize=item;[layout invalidateLayout];}
     if(fabs(self.gridHeight.constant-height)>.5)self.gridHeight.constant=height;
 }
 - (NSInteger)collectionView:(UICollectionView *)view numberOfItemsInSection:(NSInteger)section {return (NSInteger)[self gridCount];}
@@ -273,9 +288,10 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     NSUInteger index=path.item;BOOL importing=self.showingImportGrid;
     NSDictionary *entry=importing?self.importItems[@(index)]:nil;
     NSString *identifier=importing?entry[@"id"]:self.displayedIDs[index];
-    cell.identifier=identifier;cell.picture.image=identifier?[self.imageCache objectForKey:[self cacheKey:identifier limit:VCThumbLimit]]:nil;
+    cell.identifier=identifier;cell.picture.image=identifier?[self.imageCache objectForKey:[self cacheKey:identifier limit:[self thumbLimit]]]:nil;
     NSString *suffix=importing?([self.importFailures containsObject:@(index)]?@" ×":entry?@"":@"…"):@"";
     cell.number.text=[NSString stringWithFormat:@"%lu%@",(unsigned long)index+1,suffix];
+    cell.number.hidden=!importing && !self.multiple.on; // chế độ 1 ảnh: không cần số thứ tự
     BOOL selected=importing?self.importSession.previewIndex==index:[identifier isEqualToString:self.activeID];
     cell.contentView.layer.borderColor=selected?UIColor.systemBlueColor.CGColor:UIColor.separatorColor.CGColor;
     cell.accessibilityLabel=[NSString stringWithFormat:@"Ảnh %lu%@",(unsigned long)index+1,selected?@", đang chọn":@""];
@@ -290,13 +306,13 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     [self openPhoto:identifier number:index+1];
 }
 - (void)requestThumbnail:(NSString *)identifier fallback:(NSString *)fallback index:(NSUInteger)index {
-    NSString *key=[self cacheKey:identifier limit:VCThumbLimit];if(self.pendingThumbs[key])return;
+    NSUInteger limit=[self thumbLimit];NSString *key=[self cacheKey:identifier limit:limit];if(self.pendingThumbs[key])return;
     NSUInteger generation=self.renderGeneration;self.pendingThumbs[key]=@(generation);
     [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
         NSURL *url=[VCStore imageURLForID:identifier];if(!url && fallback)url=[NSURL fileURLWithPath:fallback];
-        CGImageRef cg=url?VCCreateThumbnail(url,VCThumbLimit):NULL;
+        CGImageRef cg=VCThumbnailFromURL(url,limit);
         // File trong store chưa sẵn sàng: đọc qua dataForID (cùng đường mà lúc chạm vào ảnh dùng).
-        if(!cg)cg=VCThumbnailFromData([VCStore dataForID:identifier],VCThumbLimit);
+        if(!cg)cg=VCThumbnailFromData([VCStore dataForID:identifier],limit);
         UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
         if(image)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
         dispatch_async(dispatch_get_main_queue(),^{
