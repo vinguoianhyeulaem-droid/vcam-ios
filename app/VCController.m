@@ -9,7 +9,7 @@
 // Kích thước tối đa (px) của thumbnail: lưới nhỏ (chọn nhiều ảnh) và ảnh lớn (chế độ 1 ảnh).
 static const NSUInteger VCThumbLimit=320;
 static const NSUInteger VCSingleLimit=1280;
-// Giải mã thumbnail NGAY (không lazy) để ảnh không bị trống khi file nguồn bị xóa/đổi sau đó. Trả về +1 retained.
+// Giải mã thumbnail NGAY (không lazy). Trả về +1 retained.
 static CGImageRef VCThumbnailFromSource(CGImageSourceRef source,NSUInteger limit) {
     if(!source)return NULL;
     NSDictionary *options=@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
@@ -27,6 +27,18 @@ static CGImageRef VCThumbnailFromURL(NSURL *url,NSUInteger limit) {
 static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     if(!data.length)return NULL;
     return VCThumbnailFromSource(CGImageSourceCreateWithData((__bridge CFDataRef)data,NULL),limit);
+}
+// Dự phòng cuối: giải mã bằng UIImage (cùng cách trình chỉnh sửa đọc ảnh) rồi thu nhỏ.
+static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
+    if(!image || image.size.width<=0 || image.size.height<=0)return nil;
+    CGFloat w=image.size.width*image.scale,h=image.size.height*image.scale;
+    CGFloat ratio=MIN(1.0,(CGFloat)limit/MAX(w,h));
+    CGSize size=CGSizeMake(MAX(1,round(w*ratio)),MAX(1,round(h*ratio)));
+    UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat];
+    format.scale=1;format.opaque=YES;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext *context){
+        [image drawInRect:(CGRect){CGPointZero,size}];
+    }];
 }
 // One immutable identity per import; all UI callbacks must match it.
 @interface VCImportSession : NSObject
@@ -170,6 +182,7 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
 @property(nonatomic,assign) NSUInteger refreshGeneration;
 @property(nonatomic,assign) NSUInteger renderGeneration;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *pendingThumbs;
+@property(nonatomic,strong) NSMutableSet<NSString *> *thumbFailures;
 @property(nonatomic,strong) VCImportSession *importSession;
 @property(nonatomic,strong) NSMutableDictionary<NSNumber *,NSDictionary *> *importItems;
 @property(nonatomic,strong) NSMutableSet<NSNumber *> *importFailures;
@@ -195,7 +208,7 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     self.prepareQueue.qualityOfService=NSQualityOfServiceUtility;
     self.imageCache=[NSCache new];self.imageCache.totalCostLimit=20*1024*1024;
     self.imageVersions=[NSMutableDictionary dictionary];self.stateSnapshot=@{};
-    self.pendingThumbs=[NSMutableDictionary dictionary];
+    self.pendingThumbs=[NSMutableDictionary dictionary];self.thumbFailures=[NSMutableSet set];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Chọn ảnh" style:UIBarButtonItemStylePlain target:self action:@selector(choose)];
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal"] style:UIBarButtonItemStylePlain target:self action:@selector(menu)];
     self.enabled=[UISwitch new];self.multiple=[UISwitch new];
@@ -288,16 +301,17 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     NSUInteger index=path.item;BOOL importing=self.showingImportGrid;
     NSDictionary *entry=importing?self.importItems[@(index)]:nil;
     NSString *identifier=importing?entry[@"id"]:self.displayedIDs[index];
-    cell.identifier=identifier;cell.picture.image=identifier?[self.imageCache objectForKey:[self cacheKey:identifier limit:[self thumbLimit]]]:nil;
-    NSString *suffix=importing?([self.importFailures containsObject:@(index)]?@" ×":entry?@"":@"…"):@"";
+    NSString *thumbKey=identifier?[self cacheKey:identifier limit:[self thumbLimit]]:nil;BOOL thumbFailed=thumbKey && [self.thumbFailures containsObject:thumbKey];
+    cell.identifier=identifier;cell.picture.image=thumbKey?[self.imageCache objectForKey:thumbKey]:nil;
+    NSString *suffix=importing?([self.importFailures containsObject:@(index)]?@" ×":entry?@"":@"…"):(thumbFailed?@" ✗":@"");
     cell.number.text=[NSString stringWithFormat:@"%lu%@",(unsigned long)index+1,suffix];
-    cell.number.hidden=!importing && !self.multiple.on; // chế độ 1 ảnh: không cần số thứ tự
+    cell.number.hidden=!importing && !self.multiple.on && !thumbFailed; // chế độ 1 ảnh: ẩn số thứ tự
     BOOL selected=importing?self.importSession.previewIndex==index:[identifier isEqualToString:self.activeID];
     cell.contentView.layer.borderColor=selected?UIColor.systemBlueColor.CGColor:UIColor.separatorColor.CGColor;
     cell.accessibilityLabel=[NSString stringWithFormat:@"Ảnh %lu%@",(unsigned long)index+1,selected?@", đang chọn":@""];
     cell.contentView.tag=(NSInteger)index;
     if(!cell.contentView.gestureRecognizers.count)[cell.contentView addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(order:)]];
-    if(identifier && !cell.picture.image)[self requestThumbnail:identifier fallback:entry[@"path"] index:index];
+    if(identifier && !cell.picture.image && !thumbFailed)[self requestThumbnail:identifier fallback:entry[@"path"] index:index];
     return cell;
 }
 - (void)collectionView:(UICollectionView *)view didSelectItemAtIndexPath:(NSIndexPath *)path {
@@ -309,16 +323,33 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     NSUInteger limit=[self thumbLimit];NSString *key=[self cacheKey:identifier limit:limit];if(self.pendingThumbs[key])return;
     NSUInteger generation=self.renderGeneration;self.pendingThumbs[key]=@(generation);
     [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
-        NSURL *url=[VCStore imageURLForID:identifier];if(!url && fallback)url=[NSURL fileURLWithPath:fallback];
-        CGImageRef cg=VCThumbnailFromURL(url,limit);
-        // File trong store chưa sẵn sàng: đọc qua dataForID (cùng đường mà lúc chạm vào ảnh dùng).
-        if(!cg)cg=VCThumbnailFromData([VCStore dataForID:identifier],limit);
-        UIImage *image=cg?[UIImage imageWithCGImage:cg]:nil;if(cg)CGImageRelease(cg);
+        UIImage *image=nil;CGImageRef cg=NULL;
+        NSURL *stored=[VCStore imageURLForID:identifier];
+        // 1) Đang nhập ảnh, file chưa vào store: dùng file tạm.
+        if(!stored && fallback)cg=VCThumbnailFromURL([NSURL fileURLWithPath:fallback],limit);
+        // 2) Đã vào store: đọc qua dataForID (JPEG 1600px, cùng đường với trình chỉnh sửa).
+        NSData *data=nil;
+        if(!cg){data=[VCStore dataForID:identifier];cg=VCThumbnailFromData(data,limit);}
+        if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
+        // 3) Dự phòng: giải mã bằng UIImage như trình chỉnh sửa.
+        if(!image && data.length)image=VCScaledImage([UIImage imageWithData:data],limit);
+        // 4) Dự phòng cuối: đọc thẳng file trong store.
+        if(!image && stored){CGImageRef c2=VCThumbnailFromURL(stored,limit);if(c2){image=[UIImage imageWithCGImage:c2];CGImageRelease(c2);}}
         if(image)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
         dispatch_async(dispatch_get_main_queue(),^{
-            if(generation!=self.renderGeneration)return;[self.pendingThumbs removeObjectForKey:key];
-            VCImageCell *cell=(VCImageCell *)[self.thumbs cellForItemAtIndexPath:[NSIndexPath indexPathForItem:index inSection:0]];
-            if([cell.identifier isEqualToString:identifier])cell.picture.image=image;
+            if(generation==self.renderGeneration)[self.pendingThumbs removeObjectForKey:key];
+            NSString *current=self.showingImportGrid?self.importItems[@(index)][@"id"]:(index<self.displayedIDs.count?self.displayedIDs[index]:nil);
+            if(![current isEqualToString:identifier])return;
+            NSIndexPath *path=[NSIndexPath indexPathForItem:index inSection:0];
+            VCImageCell *cell=(VCImageCell *)[self.thumbs cellForItemAtIndexPath:path];
+            if(image){
+                if([cell.identifier isEqualToString:identifier])cell.picture.image=image;
+                else if(!cell)[self.thumbs reloadItemsAtIndexPaths:@[path]];
+            } else {
+                // Đánh dấu ✗ để biết ảnh nào không tạo được thumbnail (không thử lại vô hạn).
+                [self.thumbFailures addObject:key];
+                [self.thumbs reloadItemsAtIndexPaths:@[path]];
+            }
         });
     }}];
 }
@@ -344,7 +375,7 @@ static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     [self updateBusyUI];
     [self.target setTitle:[NSString stringWithFormat:@"Chọn app target · %lu app",(unsigned long)[state[@"targets"] count]] forState:UIControlStateNormal];
     if(!self.activeID || ![ids containsObject:self.activeID])self.activeID=ids.firstObject;
-    [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];++self.renderGeneration;
+    [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];[self.thumbFailures removeAllObjects];++self.renderGeneration;
     self.displayedIDs=[ids copy];
     self.status.text=ids.count?[NSString stringWithFormat:@"%lu ảnh · Chạm để xem và chỉnh sửa, giữ để sắp xếp.",(unsigned long)ids.count]:@"Chọn ảnh để bắt đầu";
     [self.thumbs reloadData];[self layoutImageGrid];
