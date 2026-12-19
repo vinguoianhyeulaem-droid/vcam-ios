@@ -489,8 +489,11 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
                 // Success is shown inline; avoid a modal alert interrupting six quick thumbnails.
                 if(!saved || entries.count!=results.count)[self message:[NSString stringWithFormat:@"Nhận %lu ảnh · Lưu %lu ảnh",(unsigned long)results.count,(unsigned long)(saved?entries.count:0)]];
                 for(NSString *identifier in warmIDs)[self.prepareQueue addOperationWithBlock:^{@autoreleasepool {
-                    NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;BOOL ready=[VCStore dataForID:identifier].length>0;
-                    [session record:[NSString stringWithFormat:@"JPEG prepare %.1f ms ready=%d",(NSProcessInfo.processInfo.systemUptime-begin)*1000,ready]];
+                    NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
+                    // Chẩn đoán: ghi lại cách giải mã ảnh gốc (định dạng, kích thước, kết quả từng cách).
+                    NSString *note=nil;NSURL *source=[VCStore imageURLForID:identifier];if(source)(void)VCNormalizedJPEGEx(source,&note);
+                    BOOL ready=[VCStore dataForID:identifier].length>0;
+                    [session record:[NSString stringWithFormat:@"JPEG prepare %.1f ms ready=%d decode: %@",(NSProcessInfo.processInfo.systemUptime-begin)*1000,ready,note?:@"-"]];
                 }}];
             });
         });

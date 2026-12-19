@@ -4,20 +4,154 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #include <math.h>
+#include <string.h>
+#include <stdint.h>
 
-// ImageIO downsamples from a file; never construct a full-resolution UIImage first.
-static inline CGImageRef VCCreateThumbnail(NSURL *url, NSUInteger limit) {
+// ---------------------------------------------------------------------------
+// Giải mã ảnh có kiểm tra "ảnh đen": nếu cách giải mã đầu tiên cho ra ảnh đen
+// (xảy ra với một số ảnh gốc lớn từ iPhone) thì thử cách giải mã khác.
+// ---------------------------------------------------------------------------
+
+// Tạo thumbnail bằng ImageIO. Trả về +1 retained.
+static inline CGImageRef VCThumbnailWithOptions(CGImageSourceRef source, NSUInteger limit, BOOL transform, BOOL cacheNow) {
+    NSDictionary *options = @{
+        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @(transform),
+        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @(cacheNow),
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(limit)};
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+}
+
+// YES nếu ảnh rỗng/đen hoàn toàn (kiểm tra bằng cách vẽ nhỏ 24x24).
+static inline BOOL VCImageLooksBlack(CGImageRef image) {
+    if (!image) return YES;
+    enum { side = 24 };
+    uint8_t pixels[side * side * 4];
+    memset(pixels, 0, sizeof(pixels));
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!space) return NO;
+    CGContextRef context = CGBitmapContextCreate(pixels, side, side, 8, side * 4, space,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!context) return NO;
+    CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
+    CGContextDrawImage(context, CGRectMake(0, 0, side, side), image);
+    CGContextRelease(context);
+    BOOL sawOpaque = NO;
+    unsigned peak = 0;
+    for (size_t i = 0; i < sizeof(pixels); i += 4) {
+        if (pixels[i + 3] < 16) continue;
+        sawOpaque = YES;
+        unsigned m = MAX(pixels[i], MAX(pixels[i + 1], pixels[i + 2]));
+        if (m > peak) peak = m;
+    }
+    return !sawOpaque || peak < 8;
+}
+
+// Vẽ lại ảnh vào bitmap sRGB 8-bit (giải mã bằng CoreGraphics), áp dụng hướng EXIF (1-8) và thu nhỏ. +1 retained.
+static inline CGImageRef VCRenderUpright(CGImageRef image, NSUInteger orientation, NSUInteger limit) {
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    if (!w || !h || !limit) return NULL;
+    BOOL swap = orientation >= 5 && orientation <= 8;
+    double dw = swap ? (double)h : (double)w, dh = swap ? (double)w : (double)h;
+    double scale = MIN(1.0, (double)limit / MAX(dw, dh));
+    size_t ow = (size_t)MAX(1.0, (double)llround(dw * scale)), oh = (size_t)MAX(1.0, (double)llround(dh * scale));
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!space) return NULL;
+    CGContextRef ctx = CGBitmapContextCreate(NULL, ow, oh, 8, 0, space, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGColorSpaceRelease(space);
+    if (!ctx) return NULL;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+    CGContextFillRect(ctx, CGRectMake(0, 0, ow, oh));
+    CGContextScaleCTM(ctx, (CGFloat)ow / dw, (CGFloat)oh / dh);
+    CGAffineTransform t = CGAffineTransformIdentity;
+    switch (orientation) {
+        case 3: case 4: t = CGAffineTransformTranslate(t, dw, dh); t = CGAffineTransformRotate(t, M_PI); break;
+        case 5: case 8: t = CGAffineTransformTranslate(t, dw, 0); t = CGAffineTransformRotate(t, M_PI_2); break;
+        case 6: case 7: t = CGAffineTransformTranslate(t, 0, dh); t = CGAffineTransformRotate(t, -M_PI_2); break;
+        default: break;
+    }
+    switch (orientation) {
+        case 2: case 4: t = CGAffineTransformTranslate(t, dw, 0); t = CGAffineTransformScale(t, -1, 1); break;
+        case 5: case 7: t = CGAffineTransformTranslate(t, dh, 0); t = CGAffineTransformScale(t, -1, 1); break;
+        default: break;
+    }
+    CGContextConcatCTM(ctx, t);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
+    CGImageRef result = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return result;
+}
+
+// Giải mã ảnh về tối đa `limit` px, đã xoay đúng hướng. Thử lần lượt:
+//   S1: thumbnail ImageIO (cách cũ)
+//   S2: thumbnail "lười" rồi vẽ lại bằng CoreGraphics
+//   S3: giải mã đầy đủ rồi vẽ thu nhỏ bằng CoreGraphics
+// `note` (tùy chọn) nhận mô tả định dạng và kết quả từng cách để ghi nhật ký. Trả về +1 retained.
+static inline CGImageRef VCCreateNormalizedImage(NSURL *url, NSUInteger limit, NSString **note) {
+    if (note) *note = nil;
     if (!url || !limit) return NULL;
     CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url,
         (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCache: @NO});
-    if (!source) return NULL;
-    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{
-        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
-        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES,
-        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(limit)});
+    if (!source) { if (note) *note = @"khong mo duoc file anh"; return NULL; }
+    NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    NSUInteger orientation = [props[(__bridge NSString *)kCGImagePropertyOrientation] unsignedIntegerValue];
+    if (orientation < 1 || orientation > 8) orientation = 1;
+    NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
+    NSMutableString *log = [NSMutableString stringWithFormat:@"%@ %@x%@ depth=%@ profile=%@ o=%lu",
+        type ?: @"?",
+        props[(__bridge NSString *)kCGImagePropertyPixelWidth] ?: @"?",
+        props[(__bridge NSString *)kCGImagePropertyPixelHeight] ?: @"?",
+        props[(__bridge NSString *)kCGImagePropertyDepth] ?: @"?",
+        props[(__bridge NSString *)kCGImagePropertyProfileName] ?: @"?",
+        (unsigned long)orientation];
+
+    CGImageRef best = NULL, first = NULL;
+    CGImageRef s1 = VCThumbnailWithOptions(source, limit, YES, YES);
+    if (s1 && !VCImageLooksBlack(s1)) {
+        best = s1;
+        [log appendString:@" | S1 ok"];
+    } else {
+        [log appendFormat:@" | S1 %@", s1 ? @"den" : @"nil"];
+        first = s1;
+    }
+    if (!best) {
+        CGImageRef lazy = VCThumbnailWithOptions(source, limit, YES, NO);
+        CGImageRef drawn = lazy ? VCRenderUpright(lazy, 1, limit) : NULL;
+        if (lazy) CGImageRelease(lazy);
+        if (drawn && !VCImageLooksBlack(drawn)) {
+            best = drawn;
+            [log appendString:@" | S2 ok"];
+        } else {
+            [log appendFormat:@" | S2 %@", drawn ? @"den" : @"nil"];
+            if (drawn) CGImageRelease(drawn);
+        }
+    }
+    if (!best) {
+        CGImageRef full = CGImageSourceCreateImageAtIndex(source, 0,
+            (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCache: @NO,
+                                        (__bridge NSString *)kCGImageSourceShouldAllowFloat: @NO});
+        CGImageRef drawn = full ? VCRenderUpright(full, orientation, limit) : NULL;
+        if (full) CGImageRelease(full);
+        if (drawn && !VCImageLooksBlack(drawn)) {
+            best = drawn;
+            [log appendString:@" | S3 ok"];
+        } else {
+            [log appendFormat:@" | S3 %@", drawn ? @"den" : @"nil"];
+            if (drawn) CGImageRelease(drawn);
+        }
+    }
     CFRelease(source);
-    return image; // caller releases
+    if (!best) { best = first; first = NULL; } // ảnh có thể thật sự đen: vẫn trả về kết quả đầu tiên
+    if (first) CGImageRelease(first);
+    if (note) *note = [log copy];
+    return best;
+}
+
+// ImageIO downsamples from a file; never construct a full-resolution UIImage first.
+static inline CGImageRef VCCreateThumbnail(NSURL *url, NSUInteger limit) {
+    return VCCreateNormalizedImage(url, limit, NULL); // caller releases
 }
 
 // Return display dimensions without decoding pixels. Match the existing 1600px output.
@@ -41,9 +175,7 @@ static inline NSDictionary *VCImageDimensions(NSURL *url) {
     return @{@"width": @(llround(w * scale)), @"height": @(llround(h * scale))};
 }
 
-static inline NSData *VCNormalizedJPEG(NSURL *url) {
-    CGImageRef image = VCCreateThumbnail(url, 1600);
-    if (!image) return nil;
+static inline NSData *VCEncodeJPEG(CGImageRef image) {
     NSMutableData *data = [NSMutableData data];
     CGImageDestinationRef destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,
         CFSTR("public.jpeg"), 1, NULL);
@@ -55,7 +187,40 @@ static inline NSData *VCNormalizedJPEG(NSURL *url) {
         ok = CGImageDestinationFinalize(destination);
         CFRelease(destination);
     }
+    return ok && data.length ? data : nil;
+}
+
+static inline BOOL VCJPEGLooksBlack(NSData *data) {
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!source) return YES;
+    CGImageRef thumb = VCThumbnailWithOptions(source, 96, YES, YES);
+    CFRelease(source);
+    BOOL black = VCImageLooksBlack(thumb);
+    if (thumb) CGImageRelease(thumb);
+    return black;
+}
+
+// Như VCNormalizedJPEG nhưng trả thêm mô tả cách giải mã để ghi nhật ký.
+static inline NSData *VCNormalizedJPEGEx(NSURL *url, NSString **note) {
+    NSString *decode = nil;
+    CGImageRef image = VCCreateNormalizedImage(url, 1600, &decode);
+    if (!image) { if (note) *note = decode ?: @"khong giai ma duoc"; return nil; }
+    NSMutableString *log = [NSMutableString stringWithString:decode ?: @""];
+    NSData *data = VCEncodeJPEG(image);
+    if (data && VCJPEGLooksBlack(data)) {
+        // Bộ mã hóa JPEG cho ra ảnh đen: vẽ lại sang sRGB 8-bit rồi mã hóa lại.
+        CGImageRef flat = VCRenderUpright(image, 1, 1600);
+        NSData *again = flat ? VCEncodeJPEG(flat) : nil;
+        if (flat) CGImageRelease(flat);
+        if (again && !VCJPEGLooksBlack(again)) { data = again; [log appendString:@" | JPEG sRGB ok"]; }
+        else [log appendString:@" | JPEG den"];
+    }
     CGImageRelease(image);
-    return ok && data.length && data.length <= 8 * 1024 * 1024 ? data : nil;
+    if (note) *note = [log copy];
+    return data.length && data.length <= 8 * 1024 * 1024 ? data : nil;
+}
+
+static inline NSData *VCNormalizedJPEG(NSURL *url) {
+    return VCNormalizedJPEGEx(url, NULL);
 }
 #endif
