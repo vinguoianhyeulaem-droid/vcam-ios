@@ -35,7 +35,7 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
     CGFloat ratio=MIN(1.0,(CGFloat)limit/MAX(w,h));
     CGSize size=CGSizeMake(MAX(1,round(w*ratio)),MAX(1,round(h*ratio)));
     UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat];
-    format.scale=1;format.opaque=YES;
+    format.scale=1;format.opaque=NO;
     return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext *context){
         [image drawInRect:(CGRect){CGPointZero,size}];
     }];
@@ -323,19 +323,22 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
     NSUInteger limit=[self thumbLimit];NSString *key=[self cacheKey:identifier limit:limit];if(self.pendingThumbs[key])return;
     NSUInteger generation=self.renderGeneration;self.pendingThumbs[key]=@(generation);
     [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
-        UIImage *image=nil;CGImageRef cg=NULL;
+        UIImage *image=nil;BOOL fromStaging=NO;
         NSURL *stored=[VCStore imageURLForID:identifier];
-        // 1) Đang nhập ảnh, file chưa vào store: dùng file tạm.
-        if(!stored && fallback)cg=VCThumbnailFromURL([NSURL fileURLWithPath:fallback],limit);
-        // 2) Đã vào store: đọc qua dataForID (JPEG 1600px, cùng đường với trình chỉnh sửa).
+        // 1) Đang nhập ảnh, file chưa vào store: đọc hẳn file tạm vào RAM rồi giải mã bằng UIImage.
+        if(!stored && fallback){
+            NSData *raw=[NSData dataWithContentsOfFile:fallback options:0 error:nil];
+            image=VCScaledImage([UIImage imageWithData:raw],limit);fromStaging=(image!=nil);
+        }
+        // 2) Đã vào store: lấy JPEG qua dataForID và giải mã bằng UIImage (đúng cách trình chỉnh sửa đọc ảnh).
         NSData *data=nil;
-        if(!cg){data=[VCStore dataForID:identifier];cg=VCThumbnailFromData(data,limit);}
-        if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
-        // 3) Dự phòng: giải mã bằng UIImage như trình chỉnh sửa.
-        if(!image && data.length)image=VCScaledImage([UIImage imageWithData:data],limit);
+        if(!image){data=[VCStore dataForID:identifier];image=VCScaledImage([UIImage imageWithData:data],limit);}
+        // 3) Dự phòng: ImageIO từ dữ liệu JPEG.
+        if(!image && data.length){CGImageRef cg=VCThumbnailFromData(data,limit);if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}}
         // 4) Dự phòng cuối: đọc thẳng file trong store.
-        if(!image && stored){CGImageRef c2=VCThumbnailFromURL(stored,limit);if(c2){image=[UIImage imageWithCGImage:c2];CGImageRelease(c2);}}
-        if(image)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
+        if(!image && stored){CGImageRef cg=VCThumbnailFromURL(stored,limit);if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}}
+        // Thumbnail dựng từ file tạm chỉ hiển thị tạm, không cache (tránh giữ ảnh hỏng/trống sau khi nhập xong).
+        if(image && !fromStaging)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
         dispatch_async(dispatch_get_main_queue(),^{
             if(generation==self.renderGeneration)[self.pendingThumbs removeObjectForKey:key];
             NSString *current=self.showingImportGrid?self.importItems[@(index)][@"id"]:(index<self.displayedIDs.count?self.displayedIDs[index]:nil);
@@ -481,6 +484,7 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
             dispatch_async(dispatch_get_main_queue(),^{
                 session.finished=YES;self.busy=NO;if(saved)self.activeID=entries.firstObject[@"id"];
                 [session record:@"batch finished; controls enabled; final refresh scheduled"];
+                [self.imageCache removeAllObjects]; // xóa thumbnail tạm của lượt nhập, dựng lại từ store
                 [self refresh];
                 // Success is shown inline; avoid a modal alert interrupting six quick thumbnails.
                 if(!saved || entries.count!=results.count)[self message:[NSString stringWithFormat:@"Nhận %lu ảnh · Lưu %lu ảnh",(unsigned long)results.count,(unsigned long)(saved?entries.count:0)]];
