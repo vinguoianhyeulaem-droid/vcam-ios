@@ -7,6 +7,25 @@
 #include <string.h>
 #include <stdint.h>
 
+// Bộ giải mã JPEG phần mềm (stb_image, public domain) dùng khi ImageIO của máy trả ảnh trống.
+// Đặt file stb_image.h cùng thư mục với VCImageIO.h.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wimplicit-fallthrough"
+#pragma clang diagnostic ignored "-Wcomma"
+#pragma clang diagnostic ignored "-Wconversion"
+#pragma clang diagnostic ignored "-Wshorten-64-to-32"
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+#define STBI_NO_LINEAR
+#define STBI_NO_HDR
+#include "stb_image.h"
+#pragma clang diagnostic pop
+
 // ---------------------------------------------------------------------------
 // Giải mã ảnh có kiểm tra "ảnh đen": nếu cách giải mã đầu tiên cho ra ảnh đen
 // (xảy ra với một số ảnh gốc lớn từ iPhone) thì thử cách giải mã khác.
@@ -22,7 +41,7 @@ static inline CGImageRef VCThumbnailWithOptions(CGImageSourceRef source, NSUInte
     return CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
 }
 
-// YES nếu ảnh rỗng/đen hoàn toàn (kiểm tra bằng cách vẽ nhỏ 24x24).
+// YES nếu ảnh trống: đen hoàn toàn, trong suốt, hoặc một màu duy nhất (vd. trắng xóa) khi giải mã lỗi. Vẽ nhỏ 24x24 để kiểm tra.
 static inline BOOL VCImageLooksBlack(CGImageRef image) {
     if (!image) return YES;
     enum { side = 24 };
@@ -38,14 +57,16 @@ static inline BOOL VCImageLooksBlack(CGImageRef image) {
     CGContextDrawImage(context, CGRectMake(0, 0, side, side), image);
     CGContextRelease(context);
     BOOL sawOpaque = NO;
-    unsigned peak = 0;
+    unsigned peak = 0, floorValue = 255;
     for (size_t i = 0; i < sizeof(pixels); i += 4) {
         if (pixels[i + 3] < 16) continue;
         sawOpaque = YES;
         unsigned m = MAX(pixels[i], MAX(pixels[i + 1], pixels[i + 2]));
+        unsigned n = MIN(pixels[i], MIN(pixels[i + 1], pixels[i + 2]));
         if (m > peak) peak = m;
+        if (n < floorValue) floorValue = n;
     }
-    return !sawOpaque || peak < 8;
+    return !sawOpaque || peak < 8 || (peak - floorValue) < 4;
 }
 
 // Vẽ lại ảnh vào bitmap sRGB 8-bit (giải mã bằng CoreGraphics), áp dụng hướng EXIF (1-8) và thu nhỏ. +1 retained.
@@ -84,10 +105,38 @@ static inline CGImageRef VCRenderUpright(CGImageRef image, NSUInteger orientatio
     return result;
 }
 
+static inline void VCSoftPixelsRelease(void *info, const void *data, size_t size) {
+    stbi_image_free((void *)data);
+}
+
+// Giải mã JPEG hoàn toàn bằng phần mềm (không dùng bộ giải mã của hệ thống). Trả về +1 retained.
+static inline CGImageRef VCCreateImageFromJPEGSoftware(NSURL *url, BOOL displayP3) {
+    if (!url) return NULL;
+    NSData *file = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
+    if (!file.length || file.length > 64ULL * 1024 * 1024) return NULL;
+    int w = 0, h = 0, comp = 0;
+    unsigned char *pixels = stbi_load_from_memory((const stbi_uc *)file.bytes, (int)file.length, &w, &h, &comp, 4);
+    if (!pixels) return NULL;
+    if (w <= 0 || h <= 0 || (unsigned long long)w * (unsigned long long)h > 150ULL * 1000 * 1000) {
+        stbi_image_free(pixels);
+        return NULL;
+    }
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, (size_t)w * (size_t)h * 4, VCSoftPixelsRelease);
+    if (!provider) { stbi_image_free(pixels); return NULL; }
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(displayP3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
+    if (!space) space = CGColorSpaceCreateDeviceRGB();
+    CGImageRef image = CGImageCreate((size_t)w, (size_t)h, 8, 32, (size_t)w * 4, space,
+        (CGBitmapInfo)kCGImageAlphaNoneSkipLast, provider, NULL, false, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(provider);
+    return image;
+}
+
 // Giải mã ảnh về tối đa `limit` px, đã xoay đúng hướng. Thử lần lượt:
 //   S1: thumbnail ImageIO (cách cũ)
 //   S2: thumbnail "lười" rồi vẽ lại bằng CoreGraphics
-//   S3: giải mã đầy đủ rồi vẽ thu nhỏ bằng CoreGraphics
+//   S4: (chỉ JPEG) giải mã bằng phần mềm stb_image rồi vẽ thu nhỏ
+//   S3: giải mã đầy đủ bằng ImageIO rồi vẽ thu nhỏ bằng CoreGraphics
 // `note` (tùy chọn) nhận mô tả định dạng và kết quả từng cách để ghi nhật ký. Trả về +1 retained.
 static inline CGImageRef VCCreateNormalizedImage(NSURL *url, NSUInteger limit, NSString **note) {
     if (note) *note = nil;
@@ -128,6 +177,20 @@ static inline CGImageRef VCCreateNormalizedImage(NSURL *url, NSUInteger limit, N
             if (drawn) CGImageRelease(drawn);
         }
     }
+    if (!best && [type isEqualToString:@"public.jpeg"]) {
+        NSString *profile = props[(__bridge NSString *)kCGImagePropertyProfileName];
+        BOOL p3 = [profile rangeOfString:@"P3" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        CGImageRef soft = VCCreateImageFromJPEGSoftware(url, p3);
+        CGImageRef drawn = soft ? VCRenderUpright(soft, orientation, limit) : NULL;
+        if (soft) CGImageRelease(soft);
+        if (drawn && !VCImageLooksBlack(drawn)) {
+            best = drawn;
+            [log appendString:@" | S4 ok"];
+        } else {
+            [log appendFormat:@" | S4 %@", drawn ? @"trong" : @"nil"];
+            if (drawn) CGImageRelease(drawn);
+        }
+    }
     if (!best) {
         CGImageRef full = CGImageSourceCreateImageAtIndex(source, 0,
             (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCache: @NO,
@@ -138,7 +201,7 @@ static inline CGImageRef VCCreateNormalizedImage(NSURL *url, NSUInteger limit, N
             best = drawn;
             [log appendString:@" | S3 ok"];
         } else {
-            [log appendFormat:@" | S3 %@", drawn ? @"den" : @"nil"];
+            [log appendFormat:@" | S3 %@", drawn ? @"trong" : @"nil"];
             if (drawn) CGImageRelease(drawn);
         }
     }
