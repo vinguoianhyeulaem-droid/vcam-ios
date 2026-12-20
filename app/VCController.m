@@ -323,16 +323,19 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
     NSUInteger limit=[self thumbLimit];NSString *key=[self cacheKey:identifier limit:limit];if(self.pendingThumbs[key])return;
     NSUInteger generation=self.renderGeneration;self.pendingThumbs[key]=@(generation);
     [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
-        UIImage *image=nil;BOOL fromStaging=NO;
+        UIImage *image=nil;BOOL fromStaging=NO,stagingBlank=NO;
         NSURL *stored=[VCStore imageURLForID:identifier];
         // 1) Đang nhập ảnh, file chưa vào store: đọc hẳn file tạm vào RAM rồi giải mã bằng UIImage.
         if(!stored && fallback){
             NSData *raw=[NSData dataWithContentsOfFile:fallback options:0 error:nil];
-            image=VCScaledImage([UIImage imageWithData:raw],limit);fromStaging=(image!=nil);
+            image=VCScaledImage([UIImage imageWithData:raw],limit);
+            // Bộ giải mã của hệ thống có thể trả ảnh trống với ảnh gốc lớn: bỏ kết quả đó, chờ ảnh đã chuẩn hóa trong store.
+            if(image && VCImageLooksBlack(image.CGImage)){image=nil;stagingBlank=YES;}
+            fromStaging=(image!=nil);
         }
         // 2) Đã vào store: lấy JPEG qua dataForID và giải mã bằng UIImage (đúng cách trình chỉnh sửa đọc ảnh).
         NSData *data=nil;
-        if(!image){data=[VCStore dataForID:identifier];image=VCScaledImage([UIImage imageWithData:data],limit);}
+        if(!image && !stagingBlank){data=[VCStore dataForID:identifier];image=VCScaledImage([UIImage imageWithData:data],limit);}
         // 3) Dự phòng: ImageIO từ dữ liệu JPEG.
         if(!image && data.length){CGImageRef cg=VCThumbnailFromData(data,limit);if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}}
         // 4) Dự phòng cuối: đọc thẳng file trong store.
@@ -341,6 +344,9 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
         if(image && !fromStaging)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
         dispatch_async(dispatch_get_main_queue(),^{
             if(generation==self.renderGeneration)[self.pendingThumbs removeObjectForKey:key];
+            if(stagingBlank)return;
+            // Thumbnail tạm từ file nhập chỉ được dùng trong lúc đang nhập; không để nó ghi đè ảnh thật sau khi nhập xong.
+            if(fromStaging && (generation!=self.renderGeneration || !self.showingImportGrid))return;
             NSString *current=self.showingImportGrid?self.importItems[@(index)][@"id"]:(index<self.displayedIDs.count?self.displayedIDs[index]:nil);
             if(![current isEqualToString:identifier])return;
             NSIndexPath *path=[NSIndexPath indexPathForItem:index inSection:0];
@@ -490,10 +496,8 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
                 if(!saved || entries.count!=results.count)[self message:[NSString stringWithFormat:@"Nhận %lu ảnh · Lưu %lu ảnh",(unsigned long)results.count,(unsigned long)(saved?entries.count:0)]];
                 for(NSString *identifier in warmIDs)[self.prepareQueue addOperationWithBlock:^{@autoreleasepool {
                     NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
-                    // Chẩn đoán: ghi lại cách giải mã ảnh gốc (định dạng, kích thước, kết quả từng cách).
-                    NSString *note=nil;NSURL *source=[VCStore imageURLForID:identifier];if(source)(void)VCNormalizedJPEGEx(source,&note);
                     BOOL ready=[VCStore dataForID:identifier].length>0;
-                    [session record:[NSString stringWithFormat:@"JPEG prepare %.1f ms ready=%d decode: %@",(NSProcessInfo.processInfo.systemUptime-begin)*1000,ready,note?:@"-"]];
+                    [session record:[NSString stringWithFormat:@"JPEG prepare %.1f ms ready=%d",(NSProcessInfo.processInfo.systemUptime-begin)*1000,ready]];
                 }}];
             });
         });
