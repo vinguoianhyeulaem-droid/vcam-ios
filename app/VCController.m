@@ -352,6 +352,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (UICollectionViewCell *)collectionView:(UICollectionView *)view cellForItemAtIndexPath:(NSIndexPath *)path {
     VCImageCell *cell=[view dequeueReusableCellWithReuseIdentifier:@"image" forIndexPath:path];
     NSUInteger index=path.item;BOOL importing=self.showingImportGrid;
+    [self.importSession record:[NSString stringWithFormat:@"cellForItem #%lu importing=%d",(unsigned long)index+1,importing]];
     NSDictionary *entry=importing?self.importItems[@(index)]:nil;
     NSString *identifier=importing?entry[@"id"]:self.displayedIDs[index];
     NSString *thumbKey=identifier?[self cacheKey:identifier limit:[self thumbLimit]]:nil;BOOL thumbFailed=thumbKey && [self.thumbFailures containsObject:thumbKey];
@@ -528,13 +529,13 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     return [NSString stringWithFormat:@"%@:%@:%lu",identifier,self.imageVersions[identifier] ?: @0,(unsigned long)limit];
 }
 - (void)refresh {
-    if(self.importSession && !self.importSession.finished)return;
+    if(self.importSession && !self.importSession.finished){[self.importSession record:@"refresh bị bỏ qua: lượt nhập chưa finished"];return;}
     // A refresh never reads image files, decodes pixels or waits for the store lock on main.
     [self updateBusyUI];NSUInteger request=++self.refreshGeneration;
     dispatch_async(self.worker,^{
         NSDictionary *state=[VCStore state];
         dispatch_async(dispatch_get_main_queue(),^{
-            if(request!=self.refreshGeneration)return;
+            if(request!=self.refreshGeneration){[self.importSession record:@"refresh bị thay bằng lượt mới hơn"];return;}
             [self renderState:state];
         });
     });
@@ -550,6 +551,11 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.displayedIDs=[ids copy];
     self.status.text=ids.count?[NSString stringWithFormat:@"%lu ảnh · Chạm để xem và chỉnh sửa, giữ để sắp xếp.",(unsigned long)ids.count]:@"Chọn ảnh để bắt đầu";
     [self.thumbs reloadData];[self layoutImageGrid];
+    [self.importSession record:[NSString stringWithFormat:@"renderState gen=%lu ids=%lu multiple=%d",(unsigned long)self.renderGeneration,(unsigned long)ids.count,self.multiple.on]];
+    // Chủ động yêu cầu thumbnail cho các ô nhìn thấy, không phụ thuộc vào lúc UIKit gọi cellForItem.
+    NSUInteger prefetch=MIN(ids.count,self.multiple.on?(NSUInteger)9:(NSUInteger)1);
+    for(NSUInteger i=0;i<prefetch;i++)
+        if(![self.imageCache objectForKey:[self cacheKey:ids[i] limit:[self thumbLimit]]])[self requestThumbnail:ids[i] fallback:nil index:i];
 }
 - (void)choose {
     if(self.busy)return;
