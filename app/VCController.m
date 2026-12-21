@@ -4,6 +4,7 @@
 #import "../shared/VCStore.h"
 #import "../shared/VCImageIO.h"
 #import <PhotosUI/PhotosUI.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
 #import <objc/message.h>
 // Kích thước tối đa (px) của thumbnail: lưới nhỏ (chọn nhiều ảnh) và ảnh lớn (chế độ 1 ảnh).
@@ -67,6 +68,203 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
 }
 - (NSString *)report {@synchronized(self){return [self.trace copy];}}
 @end
+// Each attempt owns its result before UIKit/Photos releases the callback payload.
+// Timeout closes the gate first: late or duplicate callbacks cannot write into staging.
+typedef void (^VCImportComplete)(NSDictionary *(^producer)(void));
+typedef dispatch_block_t (^VCImportStart)(VCImportComplete complete);
+static NSDictionary *VCImportAwait(VCImportSession *session,NSString *label,NSTimeInterval timeout,VCImportStart start) {
+    NSObject *gate=[NSObject new];
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    __block BOOL closed=NO;
+    __block NSDictionary *entry=nil;
+    NSTimeInterval began=NSProcessInfo.processInfo.systemUptime;
+    dispatch_block_t cancel=start(^(NSDictionary *(^producer)(void)){
+        @synchronized(gate){
+            if(closed)return;
+            closed=YES;
+            @try { if(producer)entry=producer(); }
+            @finally { dispatch_semaphore_signal(done); }
+        }
+    });
+    if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(timeout*NSEC_PER_SEC)))!=0){
+        BOOL timedOut=NO;
+        @synchronized(gate){if(!closed){closed=YES;timedOut=YES;}}
+        if(timedOut){
+            if(cancel)cancel();
+            [session record:[label stringByAppendingString:@" timeout; bỏ qua callback đến muộn"]];
+            return nil;
+        }
+    }
+    [session record:[NSString stringWithFormat:@"%@ %.1f ms ok=%d",label,
+        (NSProcessInfo.processInfo.systemUptime-began)*1000,entry!=nil]];
+    return entry;
+}
+
+static const unsigned long long VCImportMaxBytes=64ULL*1024*1024;
+static NSDictionary *VCStageImage(NSString *staging,NSURL *url,NSData *data,VCImportSession *session,NSString *label) {
+    NSFileManager *fm=[NSFileManager defaultManager];
+    NSString *identifier=NSUUID.UUID.UUIDString;
+    NSString *path=[staging stringByAppendingPathComponent:identifier];
+    NSError *error=nil;
+    BOOL written=NO;
+    if(url){
+        NSDictionary *attrs=[fm attributesOfItemAtPath:url.path error:&error];
+        unsigned long long bytes=[attrs[NSFileSize] unsignedLongLongValue];
+        if(![attrs[NSFileType] isEqual:NSFileTypeRegular] || !bytes || bytes>VCImportMaxBytes){
+            [session record:[NSString stringWithFormat:@"%@ file bị từ chối: %llu bytes, %@",label,bytes,error.localizedDescription?:@"sai loại/kích thước"]];
+            return nil;
+        }
+        // The provider file is temporary; copy before exiting its completion handler.
+        written=[fm copyItemAtURL:url toURL:[NSURL fileURLWithPath:path] error:&error];
+    } else if(data.length && data.length<=VCImportMaxBytes){
+        written=[data writeToFile:path options:0 error:&error];
+    } else {
+        [session record:[NSString stringWithFormat:@"%@ dữ liệu rỗng hoặc quá 64 MiB",label]];
+        return nil;
+    }
+    NSDictionary *attrs=written?[fm attributesOfItemAtPath:path error:nil]:nil;
+    unsigned long long bytes=[attrs[NSFileSize] unsignedLongLongValue];
+    BOOL valid=written && bytes && bytes<=VCImportMaxBytes && VCImageDimensions([NSURL fileURLWithPath:path])!=nil;
+    if(!valid){
+        [fm removeItemAtPath:path error:nil];
+        [session record:[NSString stringWithFormat:@"%@ staging thất bại: %@",label,error.localizedDescription?:@"metadata hoặc kích thước không hợp lệ"]];
+        return nil;
+    }
+    [session record:[NSString stringWithFormat:@"%@ staging %llu bytes",label,bytes]];
+    return @{@"id":identifier,@"path":path};
+}
+static NSArray<NSString *> *VCProviderImageTypes(NSItemProvider *provider) {
+    NSMutableArray<NSString *> *types=[NSMutableArray array];
+    // Concrete advertised types first, including third-party image UTIs.
+    for(NSString *identifier in provider.registeredTypeIdentifiers){
+        UTType *type=[UTType typeWithIdentifier:identifier];
+        if(![identifier isEqualToString:@"public.image"] && [type conformsToType:UTTypeImage] && ![types containsObject:identifier])
+            [types addObject:identifier];
+    }
+    if([provider hasItemConformingToTypeIdentifier:@"public.image"])[types addObject:@"public.image"];
+    return types;
+}
+static NSDictionary *VCLoadPickerImage(PHPickerResult *result,NSString *staging,VCImportSession *session,
+                                       NSUInteger index,dispatch_semaphore_t fallbackGate) {
+    NSItemProvider *provider=result.itemProvider;
+    NSArray<NSString *> *types=VCProviderImageTypes(provider);
+    NSString *item=[NSString stringWithFormat:@"item %lu",(unsigned long)index+1];
+    [session record:[NSString stringWithFormat:@"%@ registered types: %@",item,[provider.registeredTypeIdentifiers componentsJoinedByString:@", "]]];
+    for(NSString *type in types){
+        NSString *label=[NSString stringWithFormat:@"%@ provider file(%@)",item,type];
+        NSDictionary *entry=VCImportAwait(session,label,30,^dispatch_block_t(VCImportComplete complete){
+            NSProgress *progress=[provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url,NSError *error){
+                @autoreleasepool {
+                    complete(^NSDictionary *{
+                        if(error || !url){[session record:[NSString stringWithFormat:@"%@ lỗi %@ code=%ld · %@",label,error.domain?:@"-", (long)error.code,error.localizedDescription?:@"không có URL"]];return nil;}
+                        return VCStageImage(staging,url,nil,session,label);
+                    });
+                }
+            }];
+            return ^{[progress cancel];};
+        });
+        if(entry)return entry;
+    }
+    // Only two memory-heavy fallback requests at once, not six full-resolution NSData/UIImage objects.
+    dispatch_semaphore_wait(fallbackGate,DISPATCH_TIME_FOREVER);
+    @try {
+        PHAuthorizationStatus auth=[PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+        NSString *assetID=result.assetIdentifier;
+        [session record:[NSString stringWithFormat:@"%@ PhotoKit assetID=%@ quyền=%ld",item,assetID.length?@"có":@"không",(long)auth]];
+        if(assetID.length && (auth==PHAuthorizationStatusAuthorized || auth==PHAuthorizationStatusLimited)){
+            PHAsset *asset=[PHAsset fetchAssetsWithLocalIdentifiers:@[assetID] options:nil].firstObject;
+            if(asset && asset.mediaType==PHAssetMediaTypeImage){
+                NSString *label=[item stringByAppendingString:@" PhotoKit data"];
+                NSDictionary *entry=VCImportAwait(session,label,90,^dispatch_block_t(VCImportComplete complete){
+                    PHImageRequestOptions *options=[PHImageRequestOptions new];
+                    options.networkAccessAllowed=YES;
+                    options.synchronous=NO;
+                    options.deliveryMode=PHImageRequestOptionsDeliveryModeHighQualityFormat;
+                    options.version=PHImageRequestOptionsVersionCurrent;
+                    PHImageManager *manager=PHImageManager.defaultManager;
+                    PHImageRequestID requestID=[manager requestImageDataAndOrientationForAsset:asset options:options resultHandler:^(NSData *imageData,NSString *dataUTI,CGImagePropertyOrientation orientation,NSDictionary *info){
+                        @autoreleasepool {
+                            if([info[PHImageResultIsDegradedKey] boolValue] && !info[PHImageErrorKey] && ![info[PHImageCancelledKey] boolValue])return;
+                            complete(^NSDictionary *{
+                                [session record:[NSString stringWithFormat:@"%@ %lu bytes uti=%@ orientation=%u cloud=%@ error=%@",label,(unsigned long)imageData.length,dataUTI?:@"-",(unsigned int)orientation,info[PHImageResultIsInCloudKey]?:@"-",info[PHImageErrorKey]?:@"-"]];
+                                if(info[PHImageErrorKey] || [info[PHImageCancelledKey] boolValue])return nil;
+                                return VCStageImage(staging,nil,imageData,session,label);
+                            });
+                        }
+                    }];
+                    return ^{[manager cancelImageRequest:requestID];};
+                });
+                if(entry)return entry;
+                // Photos may have a rendered version even when original/current data cannot be exported.
+                label=[item stringByAppendingString:@" PhotoKit rendered image"];
+                entry=VCImportAwait(session,label,90,^dispatch_block_t(VCImportComplete complete){
+                    PHImageRequestOptions *options=[PHImageRequestOptions new];
+                    options.networkAccessAllowed=YES;
+                    options.synchronous=NO;
+                    options.deliveryMode=PHImageRequestOptionsDeliveryModeHighQualityFormat;
+                    options.resizeMode=PHImageRequestOptionsResizeModeExact;
+                    options.version=PHImageRequestOptionsVersionCurrent;
+                    PHImageManager *manager=PHImageManager.defaultManager;
+                    PHImageRequestID requestID=[manager requestImageForAsset:asset targetSize:CGSizeMake(1600,1600)
+                        contentMode:PHImageContentModeAspectFit options:options resultHandler:^(UIImage *image,NSDictionary *info){
+                        @autoreleasepool {
+                            if([info[PHImageResultIsDegradedKey] boolValue] && !info[PHImageErrorKey] && ![info[PHImageCancelledKey] boolValue])return;
+                            complete(^NSDictionary *{
+                                if(info[PHImageErrorKey] || [info[PHImageCancelledKey] boolValue] || !image){
+                                    [session record:[NSString stringWithFormat:@"%@ lỗi=%@",label,info[PHImageErrorKey]?:@"không có ảnh"]];
+                                    return nil;
+                                }
+                                UIImage *scaled=VCScaledImage(image,1600);
+                                return VCStageImage(staging,nil,scaled?UIImagePNGRepresentation(scaled):nil,session,label);
+                            });
+                        }
+                    }];
+                    return ^{[manager cancelImageRequest:requestID];};
+                });
+                if(entry)return entry;
+            } else [session record:[item stringByAppendingString:@" PhotoKit không tìm thấy ảnh trong phạm vi đã cấp"]];
+        }
+        // PHPicker works without broad Photos access; try its independent data representation as well.
+        for(NSString *type in types){
+            NSString *label=[NSString stringWithFormat:@"%@ provider data(%@)",item,type];
+            NSDictionary *entry=VCImportAwait(session,label,30,^dispatch_block_t(VCImportComplete complete){
+                NSProgress *progress=[provider loadDataRepresentationForTypeIdentifier:type completionHandler:^(NSData *data,NSError *error){
+                    @autoreleasepool {
+                        complete(^NSDictionary *{
+                            if(error){[session record:[NSString stringWithFormat:@"%@ lỗi %@ code=%ld · %@",label,error.domain,(long)error.code,error.localizedDescription]];return nil;}
+                            return VCStageImage(staging,nil,data,session,label);
+                        });
+                    }
+                }];
+                return ^{[progress cancel];};
+            });
+            if(entry)return entry;
+        }
+        // Last resort: a UIKit image, normalized to the existing store output limit.
+        if([provider canLoadObjectOfClass:UIImage.class]){
+            NSString *label=[item stringByAppendingString:@" provider UIImage"];
+            NSDictionary *entry=VCImportAwait(session,label,30,^dispatch_block_t(VCImportComplete complete){
+                NSProgress *progress=[provider loadObjectOfClass:UIImage.class completionHandler:^(id<NSItemProviderReading> object,NSError *error){
+                    @autoreleasepool {
+                        complete(^NSDictionary *{
+                            if(error || ![(id)object isKindOfClass:UIImage.class]){
+                                [session record:[NSString stringWithFormat:@"%@ lỗi %@ code=%ld · %@",label,error.domain?:@"-",(long)error.code,error.localizedDescription?:@"không có UIImage"]];
+                                return nil;
+                            }
+                            UIImage *scaled=VCScaledImage((UIImage *)object,1600);
+                            return VCStageImage(staging,nil,scaled?UIImagePNGRepresentation(scaled):nil,session,label);
+                        });
+                    }
+                }];
+                return ^{[progress cancel];};
+            });
+            if(entry)return entry;
+        }
+        [session record:[item stringByAppendingString:@" tất cả đường nhập ảnh đều thất bại"]];
+        return nil;
+    } @finally {dispatch_semaphore_signal(fallbackGate);}
+}
+
 @interface VCStore (VCDebug)
 + (NSString *)decodeNoteForID:(NSString *)identifier;
 @end
@@ -248,7 +446,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.3";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.8";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
@@ -567,8 +765,24 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     } else [self picker:NO];
 }
 - (void)picker:(BOOL)append {
+    // PHPicker itself needs no library permission. Request it once to enable the
+    // PhotoKit fallback; refusal must never prevent access to the system picker.
+    if([PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite]==PHAuthorizationStatusNotDetermined){
+        self.busy=YES;[self updateBusyUI];
+        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus status){
+            dispatch_async(dispatch_get_main_queue(),^{
+                self.busy=NO;[self updateBusyUI];
+                NSLog(@"[VCAM_IMPORT] PhotoKit quyền sau yêu cầu=%ld",(long)status);
+                [self presentPhotoPicker:append];
+            });
+        }];
+        return;
+    }
+    [self presentPhotoPicker:append];
+}
+- (void)presentPhotoPicker:(BOOL)append {
     self.append=append;PHPickerConfiguration *config=[[PHPickerConfiguration alloc] initWithPhotoLibrary:PHPhotoLibrary.sharedPhotoLibrary];
-    config.preferredAssetRepresentationMode=PHPickerConfigurationAssetRepresentationModeCurrent;
+    config.preferredAssetRepresentationMode=PHPickerConfigurationAssetRepresentationModeAutomatic;
     config.filter=PHPickerFilter.imagesFilter;config.selectionLimit=self.multiple.on?0:1;config.selection=PHPickerConfigurationSelectionOrdered;
     PHPickerViewController *picker=[[PHPickerViewController alloc] initWithConfiguration:config];picker.delegate=self;[self presentViewController:picker animated:YES completion:nil];
 }
@@ -579,7 +793,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.importItems=[NSMutableDictionary dictionary];self.importFailures=[NSMutableSet set];
     [self.thumbs reloadData];[self layoutImageGrid];self.thumbs.contentOffset=CGPointZero;
     self.status.text=[NSString stringWithFormat:@"Đang nhận 0/%lu ảnh từ thư viện…",(unsigned long)session.total];
-    [session record:[NSString stringWithFormat:@"picker returned %lu items; file requests <= 6; display decoders <= 2; JPEG prefetch <= 2",(unsigned long)session.total]];
+    [session record:[NSString stringWithFormat:@"picker returned %lu items; file requests <= 6; memory fallbacks <= 2; display decoders <= 2; JPEG prefetch <= 2",(unsigned long)session.total]];
 }
 - (void)publishImportItem:(NSDictionary *)entry index:(NSUInteger)index session:(VCImportSession *)session {
     if(self.importSession!=session || session.finished)return;
@@ -596,11 +810,13 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 
 }
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
-    if(!results.count){[picker dismissViewControllerAnimated:YES completion:nil];return;}
+    if(!results.count){[picker dismissViewControllerAnimated:YES completion:^{[self refresh];}];return;}
     VCImportSession *session=[VCImportSession new];session.total=results.count;
     [self beginImportDisplay:session];
-    [picker dismissViewControllerAnimated:YES completion:^{[session record:@"picker dismissal finished"];}];
     BOOL append=self.append;
+    [picker dismissViewControllerAnimated:YES completion:^{
+    [session record:@"picker dismissal finished"];
+    // Keep the selected results alive and avoid presenting final errors over a dismissing picker.
     dispatch_async(self.worker,^{
         NSString *staging=[[[VCStore directory] stringByAppendingPathComponent:@".incoming"] stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         BOOL ready=[[NSFileManager defaultManager] createDirectoryAtPath:staging withIntermediateDirectories:YES
@@ -609,87 +825,15 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         if(!ready){dispatch_async(dispatch_get_main_queue(),^{session.finished=YES;self.busy=NO;[self refresh];[self message:@"Không tạo được thư mục nhập ảnh."];});return;}
         NSMutableArray *slots=[NSMutableArray array];for(NSUInteger i=0;i<results.count;i++)[slots addObject:NSNull.null];
         dispatch_group_t group=dispatch_group_create();
+        dispatch_semaphore_t fallbackGate=dispatch_semaphore_create(2);
         for(NSUInteger index=0;index<results.count;index++) {
-            NSItemProvider *provider=results[index].itemProvider;dispatch_group_enter(group);
+            PHPickerResult *result=results[index];dispatch_group_enter(group);
             [self.importQueue addOperationWithBlock:^{@autoreleasepool {
-                NSTimeInterval requested=NSProcessInfo.processInfo.systemUptime;
-                [session record:[NSString stringWithFormat:@"item %lu provider request",(unsigned long)index+1]];
-                // Thử "public.image" trước; nếu hệ thống báo lỗi thì thử lần lượt các loại dữ liệu thật của ảnh (jpeg, heic...).
-                NSMutableArray<NSString *> *types=[NSMutableArray arrayWithObject:@"public.image"];
-                for(NSString *type in provider.registeredTypeIdentifiers) {
-                    BOOL imageLike=[type hasPrefix:@"public."] && ([type containsString:@"jpeg"]||[type containsString:@"heic"]||[type containsString:@"heif"]||[type containsString:@"png"]||[type containsString:@"tiff"]||[type containsString:@"image"]||[type containsString:@"raw"]||[type containsString:@"dng"]);
-                    if(imageLike && ![types containsObject:type])[types addObject:type];
-                }
-                [session record:[NSString stringWithFormat:@"item %lu loại dữ liệu: %@",(unsigned long)index+1,[provider.registeredTypeIdentifiers componentsJoinedByString:@", "]]];
-                __block NSDictionary *finalEntry=nil;
-                for(NSUInteger attemptIndex=0;attemptIndex<types.count;attemptIndex++){
-                dispatch_semaphore_t attemptDone=dispatch_semaphore_create(0);
-                NSString *type=types[attemptIndex];
-                __block BOOL retry=NO;
-                [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url,NSError *error){@autoreleasepool {
-                    NSDictionary *entry=nil;
-                    @try {
-                        [session record:[NSString stringWithFormat:@"item %lu provider(%@) returned after %.1f ms error=%ld",(unsigned long)index+1,type,
-                            (NSProcessInfo.processInfo.systemUptime-requested)*1000,(long)error.code]];
-                        if(error || !url){
-                            [session record:[NSString stringWithFormat:@"item %lu lỗi nhận file (%@): %@ code=%ld · %@",(unsigned long)index+1,type,error.domain,(long)error.code,error.localizedDescription]];
-                            retry=(attemptIndex+1<types.count);
-                            return;
-                        }
-                        NSDictionary *attrs=[[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
-                        unsigned long long bytes=[attrs[NSFileSize] unsignedLongLongValue];
-                        if(![attrs[NSFileType] isEqual:NSFileTypeRegular] || !bytes || bytes>64ULL*1024*1024){[session record:@"file size/type rejected"];return;}
-                        NSString *identifier=NSUUID.UUID.UUIDString,*path=[staging stringByAppendingPathComponent:identifier];
-                        NSTimeInterval copying=NSProcessInfo.processInfo.systemUptime;
-                        // Own this file before the provider callback returns. Never keep its temporary URL.
-                        BOOL copied=[[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:path] error:nil];
-                        [session record:[NSString stringWithFormat:@"item %lu copy %llu bytes %.1f ms ok=%d",(unsigned long)index+1,bytes,(NSProcessInfo.processInfo.systemUptime-copying)*1000,copied]];
-                        if(!copied)return;
-                        NSTimeInterval inspecting=NSProcessInfo.processInfo.systemUptime;
-                        BOOL valid=VCImageDimensions([NSURL fileURLWithPath:path])!=nil;
-                        [session record:[NSString stringWithFormat:@"item %lu metadata %.1f ms valid=%d",(unsigned long)index+1,
-                            (NSProcessInfo.processInfo.systemUptime-inspecting)*1000,valid]];
-                        if(!valid){[[NSFileManager defaultManager] removeItemAtPath:path error:nil];return;}
-                        entry=@{@"id":identifier,@"path":path};@synchronized(slots){slots[index]=entry;}
-                    } @finally {
-                        finalEntry=entry;
-                        dispatch_semaphore_signal(attemptDone);
-                    }
-                }}];
-                dispatch_semaphore_wait(attemptDone,DISPATCH_TIME_FOREVER);
-                if(!retry)break;
-                }
-                // Dự phòng: hệ thống không đưa được file thì thử lấy ảnh gốc trực tiếp qua PhotoKit (cần đã cấp quyền Ảnh).
-                if(!finalEntry) {
-                    NSString *assetID=results[index].assetIdentifier;
-                    PHAuthorizationStatus auth=[PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
-                    [session record:[NSString stringWithFormat:@"item %lu dự phòng PhotoKit: assetID=%@ quyền=%ld (3=đủ, 4=giới hạn)",(unsigned long)index+1,assetID?@"có":@"không",(long)auth]];
-                    if(assetID && (auth==PHAuthorizationStatusAuthorized || auth==PHAuthorizationStatusLimited)) {
-                        PHAsset *asset=[PHAsset fetchAssetsWithLocalIdentifiers:@[assetID] options:nil].firstObject;
-                        if(!asset){
-                            [session record:[NSString stringWithFormat:@"item %lu PhotoKit: không tìm thấy asset",(unsigned long)index+1]];
-                        } else {
-                            NSMutableString *resources=[NSMutableString string];
-                            for(PHAssetResource *resource in [PHAssetResource assetResourcesForAsset:asset])
-                                [resources appendFormat:@"%ld:%@ ",(long)resource.type,resource.originalFilename];
-                            [session record:[NSString stringWithFormat:@"item %lu asset %lux%lu tài nguyên: %@",(unsigned long)index+1,(unsigned long)asset.pixelWidth,(unsigned long)asset.pixelHeight,resources]];
-                            PHImageRequestOptions *options=[PHImageRequestOptions new];
-                            options.networkAccessAllowed=YES;options.synchronous=YES;options.version=PHImageRequestOptionsVersionCurrent;
-                            [[PHImageManager defaultManager] requestImageDataAndOrientationForAsset:asset options:options resultHandler:^(NSData *imageData,NSString *dataUTI,CGImagePropertyOrientation orientation,NSDictionary *info){
-                                [session record:[NSString stringWithFormat:@"item %lu PhotoKit: %lu bytes uti=%@ trênCloud=%@ lỗi=%@",(unsigned long)index+1,(unsigned long)imageData.length,dataUTI?:@"-",info[PHImageResultIsInCloudKey]?:@"-",info[PHImageErrorKey]?:@"-"]];
-                                if(imageData.length && imageData.length<=64ULL*1024*1024) {
-                                    NSString *identifier=NSUUID.UUID.UUIDString,*path=[staging stringByAppendingPathComponent:identifier];
-                                    if([imageData writeToFile:path atomically:NO] && VCImageDimensions([NSURL fileURLWithPath:path])!=nil) {
-                                        finalEntry=@{@"id":identifier,@"path":path};@synchronized(slots){slots[index]=finalEntry;}
-                                    } else [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
-                                }
-                            }];
-                        }
-                    }
-                }
-                NSDictionary *owned=finalEntry;
-                dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
-                dispatch_group_leave(group);
+                @try {
+                    NSDictionary *owned=VCLoadPickerImage(result,staging,session,index,fallbackGate);
+                    if(owned){@synchronized(slots){slots[index]=owned;}}
+                    dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
+                } @finally {dispatch_group_leave(group);}
             }}];
         }
         dispatch_group_notify(group,self.worker,^{
@@ -708,7 +852,13 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                 [self.imageCache removeAllObjects]; // xóa thumbnail tạm của lượt nhập, dựng lại từ store
                 [self refresh];
                 // Success is shown inline; avoid a modal alert interrupting six quick thumbnails.
-                if(!saved || entries.count!=results.count)[self message:[NSString stringWithFormat:@"Nhận %lu ảnh · Lưu %lu ảnh",(unsigned long)results.count,(unsigned long)(saved?entries.count:0)]];
+                if(!saved || entries.count!=results.count){
+                    PHAuthorizationStatus auth=[PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+                    NSString *hint=@"Mở Nhật ký nhập ảnh để xem đường nhận dữ liệu bị lỗi.";
+                    if(!entries.count && (auth==PHAuthorizationStatusDenied || auth==PHAuthorizationStatusRestricted || auth==PHAuthorizationStatusNotDetermined || auth==PHAuthorizationStatusLimited))
+                        hint=@"Kiểm tra quyền Ảnh của VCAM trong Cài đặt, bảo đảm các ảnh cần nhập được cấp quyền. Mở Nhật ký nhập ảnh để xem chi tiết.";
+                    [self message:[NSString stringWithFormat:@"Nhận %lu ảnh · Lưu %lu ảnh. %@",(unsigned long)results.count,(unsigned long)(saved?entries.count:0),hint]];
+                }
                 for(NSString *identifier in warmIDs)[self.prepareQueue addOperationWithBlock:^{@autoreleasepool {
                     NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
                     BOOL ready=[VCStore dataForID:identifier].length>0;
@@ -717,6 +867,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
             });
         });
     });
+    }];
 }
 - (void)importReport {
     NSString *report=[([self.importSession report] ?: @"Chưa có lượt nhập ảnh trong phiên mở app này.") stringByAppendingString:[self allThumbLogs]];

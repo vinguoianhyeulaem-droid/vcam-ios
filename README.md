@@ -1,3 +1,3 @@
-# VCAM iOS 0.2.3
+# VCAM iOS 0.2.8
 
-Đọc GRID_AND_MODES.md cho hai thay đổi mới. Có đầy đủ source, nhập ảnh progressive, nhật ký, cache và hook của các bản trước. Các tài liệu FAST_IMPORT.md và PROGRESSIVE_IMPORT.md mô tả lịch sử 0.2.1/0.2.2. Chưa xác nhận build iOS và UI trên máy thật cho 0.2.3.
+Đọc IMPORT_FIX_0.2.8.md để biết thay đổi luồng nhập ảnh, quyền PhotoKit, các đường lấy dữ liệu dự phòng và cách áp dụng. Source vẫn gồm app, shared, daemon, tweak và các tài liệu lịch sử FAST_IMPORT.md, PROGRESSIVE_IMPORT.md, GRID_AND_MODES.md. Bản này chưa build hoặc kiểm thử trên iOS.
