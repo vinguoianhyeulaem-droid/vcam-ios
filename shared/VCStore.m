@@ -86,7 +86,7 @@
     int fd = [self imageLock:identifier];
     if (fd < 0) return;
     @try {
-        for (NSString *suffix in @[@".jpg", @".source"]) {
+        for (NSString *suffix in @[@".jpg", @".source", @".note"]) {
             [[NSFileManager defaultManager] removeItemAtPath:[self imagePath:identifier suffix:suffix] error:nil];
         }
     } @finally {
@@ -211,10 +211,22 @@
         result = [NSData dataWithContentsOfFile:jpegPath options:NSDataReadingMappedIfSafe error:nil];
         if (!result.length) {
             NSURL *source = [NSURL fileURLWithPath:[self imagePath:identifier suffix:@".source"]];
-            result = VCNormalizedJPEG(source);
+            // Ghi lại cách chuẩn hóa ảnh (định dạng, kích thước, từng bước giải mã, thời gian) để hiển thị log trên ô ảnh.
+            NSString *note = nil;
+            CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+            result = VCNormalizedJPEGEx(source, &note);
+            double elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1000.0;
+            unsigned long long sourceSize = [[[NSFileManager defaultManager] attributesOfItemAtPath:source.path error:nil] fileSize];
+            BOOL written = YES;
             if (result.length && ![result writeToFile:jpegPath atomically:YES]) {
+                written = NO;
                 result = nil;
             }
+            NSString *line = [NSString stringWithFormat:@"%@ | %.0fms src=%lluKB out=%luKB%@%@",
+                note ?: @"-", elapsed, sourceSize / 1024, (unsigned long)(result.length / 1024),
+                written ? @"" : @" | GHI FILE LOI",
+                result.length ? @"" : @" | KHONG TAO DUOC JPEG"];
+            [line writeToFile:[self imagePath:identifier suffix:@".note"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         if (result.length > 8 * 1024 * 1024) {
             result = nil;
@@ -226,6 +238,11 @@
     return result;
 }
 
++ (NSString *)decodeNoteForID:(NSString *)identifier {
+    if (![self validID:identifier]) return nil;
+    return [NSString stringWithContentsOfFile:[self imagePath:identifier suffix:@".note"] encoding:NSUTF8StringEncoding error:nil];
+}
+
 + (BOOL)saveImage:(NSData *)data identifier:(NSString *)identifier {
     if (![self validID:identifier] || !data.length || data.length > 8 * 1024 * 1024) return NO;
     int fd = [self imageLock:identifier];
@@ -235,6 +252,8 @@
         ok = [data writeToFile:[self imagePath:identifier suffix:@".jpg"] atomically:YES];
         if (ok) {
             [[NSFileManager defaultManager] removeItemAtPath:[self imagePath:identifier suffix:@".source"] error:nil];
+            [[NSString stringWithFormat:@"luu tu trinh chinh sua | out=%luKB", (unsigned long)(data.length / 1024)]
+                writeToFile:[self imagePath:identifier suffix:@".note"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
     } @finally {
         flock(fd, LOCK_UN);

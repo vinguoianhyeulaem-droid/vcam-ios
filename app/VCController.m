@@ -67,10 +67,36 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
 }
 - (NSString *)report {@synchronized(self){return [self.trace copy];}}
 @end
+@interface VCStore (VCDebug)
++ (NSString *)decodeNoteForID:(NSString *)identifier;
+@end
+// Rút gọn ghi chú chuẩn hóa ảnh thành vài dòng ngắn để hiện trên ô.
+static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSString **extra) {
+    NSArray<NSString *> *parts=[note componentsSeparatedByString:@" | "];
+    NSArray<NSString *> *tokens=[parts.firstObject componentsSeparatedByString:@" "];
+    NSString *type=tokens.count>0?[tokens[0] stringByReplacingOccurrencesOfString:@"public." withString:@""]:@"?";
+    NSString *dims=tokens.count>1?tokens[1]:@"";
+    NSString *orient=@"";
+    for(NSString *token in tokens)if([token hasPrefix:@"o="])orient=[@" " stringByAppendingString:token];
+    if(head)*head=[NSString stringWithFormat:@"%@ %@%@",type,dims,orient];
+    NSMutableString *m=[NSMutableString string],*e=[NSMutableString string];
+    for(NSUInteger i=1;i<parts.count;i++){
+        NSString *p=parts[i];
+        unichar c1=p.length>1?[p characterAtIndex:1]:0;
+        BOOL stage=p.length>=3 && [p characterAtIndex:0]=='S' && c1>='0' && c1<='9';
+        if(stage)[m appendFormat:@"%@%@ ",[p substringToIndex:2],[p hasSuffix:@" ok"]?@"✓":@"✗"];
+        else [e appendFormat:@"%@ ",p];
+    }
+    if(marks)*marks=[m stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if(extra)*extra=[e stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+}
 @interface VCImageCell : UICollectionViewCell
 @property(nonatomic,strong) UIImageView *picture;
 @property(nonatomic,strong) UILabel *number;
 @property(nonatomic,copy) NSString *identifier;
+@property(nonatomic,strong) UIButton *debugButton;
+@property(nonatomic,strong) UILabel *debugLabel;
+@property(nonatomic,copy) void (^onDebugTap)(void);
 @end
 @implementation VCImageCell
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -83,6 +109,24 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
         self.number.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.65];
         self.number.font=[UIFont boldSystemFontOfSize:12];self.number.textAlignment=NSTextAlignmentCenter;
         self.number.translatesAutoresizingMaskIntoConstraints=NO;[self.contentView addSubview:self.number];
+        // Lớp log chẩn đoán ở đáy ô: chạm vào để xem đầy đủ.
+        self.debugButton=[UIButton buttonWithType:UIButtonTypeCustom];
+        self.debugButton.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.72];
+        self.debugButton.hidden=YES;self.debugButton.translatesAutoresizingMaskIntoConstraints=NO;
+        [self.debugButton addTarget:self action:@selector(debugTapped) forControlEvents:UIControlEventTouchUpInside];
+        self.debugLabel=[UILabel new];self.debugLabel.numberOfLines=0;self.debugLabel.textColor=UIColor.whiteColor;
+        self.debugLabel.font=[UIFont monospacedSystemFontOfSize:8 weight:UIFontWeightRegular];
+        self.debugLabel.userInteractionEnabled=NO;self.debugLabel.translatesAutoresizingMaskIntoConstraints=NO;
+        [self.debugButton addSubview:self.debugLabel];[self.contentView addSubview:self.debugButton];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.debugLabel.topAnchor constraintEqualToAnchor:self.debugButton.topAnchor constant:2],
+            [self.debugLabel.bottomAnchor constraintEqualToAnchor:self.debugButton.bottomAnchor constant:-2],
+            [self.debugLabel.leadingAnchor constraintEqualToAnchor:self.debugButton.leadingAnchor constant:3],
+            [self.debugLabel.trailingAnchor constraintEqualToAnchor:self.debugButton.trailingAnchor constant:-3],
+            [self.debugButton.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor],
+            [self.debugButton.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor],
+            [self.debugButton.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor],
+            [self.debugButton.heightAnchor constraintLessThanOrEqualToAnchor:self.contentView.heightAnchor]]];
         [NSLayoutConstraint activateConstraints:@[
             [self.picture.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:3],
             [self.picture.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-3],
@@ -95,7 +139,8 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
     }
     return self;
 }
-- (void)prepareForReuse {[super prepareForReuse];self.picture.image=nil;self.identifier=nil;self.number.text=nil;}
+- (void)prepareForReuse {[super prepareForReuse];self.picture.image=nil;self.identifier=nil;self.number.text=nil;self.debugLabel.text=nil;self.debugButton.hidden=YES;self.onDebugTap=nil;}
+- (void)debugTapped {if(self.onDebugTap)self.onDebugTap();}
 @end
 @interface VCPhotoEditor : UIViewController
 @property(nonatomic,strong) UIImage *original;
@@ -183,6 +228,11 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
 @property(nonatomic,assign) NSUInteger renderGeneration;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *pendingThumbs;
 @property(nonatomic,strong) NSMutableSet<NSString *> *thumbFailures;
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSArray<NSString *> *> *thumbLogs;
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSDictionary *> *thumbStatus;
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSString *> *thumbEvents;
+@property(nonatomic) NSTimeInterval logEpoch;
+@property(nonatomic) BOOL debugOverlay;
 @property(nonatomic,strong) VCImportSession *importSession;
 @property(nonatomic,strong) NSMutableDictionary<NSNumber *,NSDictionary *> *importItems;
 @property(nonatomic,strong) NSMutableSet<NSNumber *> *importFailures;
@@ -209,6 +259,9 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
     self.imageCache=[NSCache new];self.imageCache.totalCostLimit=20*1024*1024;
     self.imageVersions=[NSMutableDictionary dictionary];self.stateSnapshot=@{};
     self.pendingThumbs=[NSMutableDictionary dictionary];self.thumbFailures=[NSMutableSet set];
+    self.thumbLogs=[NSMutableDictionary dictionary];self.thumbStatus=[NSMutableDictionary dictionary];self.thumbEvents=[NSMutableDictionary dictionary];
+    self.logEpoch=NSProcessInfo.processInfo.systemUptime;
+    {id flag=[NSUserDefaults.standardUserDefaults objectForKey:@"VCDebugOverlay"];self.debugOverlay=flag?[flag boolValue]:YES;}
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Chọn ảnh" style:UIBarButtonItemStylePlain target:self action:@selector(choose)];
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal"] style:UIBarButtonItemStylePlain target:self action:@selector(menu)];
     self.enabled=[UISwitch new];self.multiple=[UISwitch new];
@@ -311,7 +364,10 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
     cell.accessibilityLabel=[NSString stringWithFormat:@"Ảnh %lu%@",(unsigned long)index+1,selected?@", đang chọn":@""];
     cell.contentView.tag=(NSInteger)index;
     if(!cell.contentView.gestureRecognizers.count)[cell.contentView addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(order:)]];
+    if(identifier && cell.picture.image)[self appendThumbLog:identifier lines:nil event:@"lấy từ cache"];
+    if(identifier && !cell.picture.image && thumbFailed)[self appendThumbLog:identifier lines:nil event:@"đã thất bại trước đó (✗)"];
     if(identifier && !cell.picture.image && !thumbFailed)[self requestThumbnail:identifier fallback:entry[@"path"] index:index];
+    [self applyDebug:cell identifier:identifier];
     return cell;
 }
 - (void)collectionView:(UICollectionView *)view didSelectItemAtIndexPath:(NSIndexPath *)path {
@@ -319,46 +375,152 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
     NSString *identifier=self.displayedIDs[index];
     [self openPhoto:identifier number:index+1];
 }
+// ---- Log xử lý ảnh gắn lên từng ô ----
+- (void)appendThumbLog:(NSString *)identifier lines:(NSArray<NSString *> *)lines event:(NSString *)event {
+    if(!identifier)return;
+    if(event && !lines.count && [event isEqualToString:self.thumbEvents[identifier]])return;
+    NSMutableArray<NSString *> *all=[(self.thumbLogs[identifier]?:@[]) mutableCopy];
+    for(NSString *line in lines)[all addObject:line];
+    if(event){
+        [all addObject:[NSString stringWithFormat:@"[%.2fs] » %@",NSProcessInfo.processInfo.systemUptime-self.logEpoch,event]];
+        self.thumbEvents[identifier]=event;
+    }
+    while(all.count>60)[all removeObjectAtIndex:0];
+    self.thumbLogs[identifier]=all;
+}
+- (NSString *)debugSummary:(NSString *)identifier {
+    NSDictionary *st=self.thumbStatus[identifier];
+    NSString *event=self.thumbEvents[identifier];
+    if(!st)return event?:@"…";
+    NSMutableString *text=[NSMutableString stringWithFormat:@"S%@ D%@ U%@ I%@ F%@ B%@ %@ms",st[@"S"],st[@"D"],st[@"U"],st[@"I"],st[@"F"],st[@"B"],st[@"ms"]];
+    NSString *note=st[@"N"];
+    if(note.length){
+        NSString *head=nil,*marks=nil,*extra=nil;VCCompactNote(note,&head,&marks,&extra);
+        if(head.length)[text appendFormat:@"\n%@",head];
+        if(marks.length)[text appendFormat:@"\n%@",marks];
+        if(extra.length)[text appendFormat:@"\n%@",extra];
+    }
+    if(event.length)[text appendFormat:@"\n» %@",event];
+    return text;
+}
+- (void)applyDebug:(VCImageCell *)cell identifier:(NSString *)identifier {
+    BOOL show=self.debugOverlay && identifier.length;
+    cell.debugButton.hidden=!show;
+    if(!show){cell.onDebugTap=nil;return;}
+    cell.debugLabel.text=[self debugSummary:identifier];
+    __weak typeof(self) weakSelf=self;
+    cell.onDebugTap=^{[weakSelf showThumbLog:identifier];};
+}
+- (void)refreshDebugOverlays {
+    for(UICollectionViewCell *cell in self.thumbs.visibleCells)
+        if([cell isKindOfClass:VCImageCell.class])[self applyDebug:(VCImageCell *)cell identifier:((VCImageCell *)cell).identifier];
+}
+- (NSString *)thumbLogText:(NSString *)identifier {
+    NSMutableString *text=[NSMutableString string];
+    NSUInteger idx=[self.displayedIDs indexOfObject:identifier];
+    [text appendFormat:@"Ảnh %@ | id %@\nmultiple=%d limit=%lu\n",idx==NSNotFound?@"?":[NSString stringWithFormat:@"%lu",(unsigned long)idx+1],
+        [identifier substringToIndex:MIN((NSUInteger)8,identifier.length)],self.multiple.on,(unsigned long)[self thumbLimit]];
+    NSURL *file=[VCStore imageURLForID:identifier];
+    if(file){unsigned long long size=[[NSFileManager.defaultManager attributesOfItemAtPath:file.path error:nil] fileSize];[text appendFormat:@"file store: .%@ %llu KB\n",file.pathExtension,size/1024];}
+    else [text appendString:@"file store: chưa có\n"];
+    [text appendFormat:@"NORM: %@\n--- log ---\n",[VCStore decodeNoteForID:identifier]?:@"(chưa có)"];
+    for(NSString *line in self.thumbLogs[identifier])[text appendFormat:@"%@\n",line];
+    return text;
+}
+- (void)showThumbLog:(NSString *)identifier {
+    NSString *text=[self thumbLogText:identifier];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Log xử lý ảnh" message:text preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){UIPasteboard.generalPasteboard.string=text;}]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (NSString *)allThumbLogs {
+    if(!self.thumbLogs.count)return @"";
+    NSMutableString *out=[NSMutableString stringWithString:@"\n\n=== LOG XỬ LÝ ẢNH ===\n"];
+    NSArray<NSString *> *ids=self.displayedIDs.count?self.displayedIDs:self.thumbLogs.allKeys;
+    for(NSString *identifier in ids){
+        if(!self.thumbLogs[identifier])continue;
+        [out appendFormat:@"\n%@\n",[self thumbLogText:identifier]];
+    }
+    return out;
+}
+
 - (void)requestThumbnail:(NSString *)identifier fallback:(NSString *)fallback index:(NSUInteger)index {
     NSUInteger limit=[self thumbLimit];NSString *key=[self cacheKey:identifier limit:limit];if(self.pendingThumbs[key])return;
     NSUInteger generation=self.renderGeneration;self.pendingThumbs[key]=@(generation);
+    [self appendThumbLog:identifier lines:@[[NSString stringWithFormat:@"[%.2fs] REQ ô %lu gen=%lu limit=%lu staging=%@",NSProcessInfo.processInfo.systemUptime-self.logEpoch,(unsigned long)index+1,(unsigned long)generation,(unsigned long)limit,fallback?@"có":@"không"]] event:@"đang tạo thumbnail…"];
     [self.displayQueue addOperationWithBlock:^{@autoreleasepool {
+        NSMutableArray<NSString *> *lines=[NSMutableArray array];
+        NSMutableDictionary<NSString *,NSString *> *st=[@{@"S":@"-",@"D":@"-",@"U":@"-",@"I":@"-",@"F":@"-",@"B":@"-",@"N":@"",@"ms":@"0"} mutableCopy];
+        NSTimeInterval t0=NSProcessInfo.processInfo.systemUptime;
+        void (^L)(NSString *)=^(NSString *s){[lines addObject:[NSString stringWithFormat:@"+%.0fms %@",(NSProcessInfo.processInfo.systemUptime-t0)*1000,s]];};
         UIImage *image=nil;BOOL fromStaging=NO,stagingBlank=NO;
         NSURL *stored=[VCStore imageURLForID:identifier];
-        // 1) Đang nhập ảnh, file chưa vào store: đọc hẳn file tạm vào RAM rồi giải mã bằng UIImage.
+        L([NSString stringWithFormat:@"store=%@ staging=%@",stored?stored.pathExtension:@"chưa có",fallback?@"có":@"không"]);
+        // 1) Đang nhập ảnh, file chưa vào store: đọc file tạm vào RAM rồi giải mã bằng UIImage.
         if(!stored && fallback){
             NSData *raw=[NSData dataWithContentsOfFile:fallback options:0 error:nil];
+            L([NSString stringWithFormat:@"STG đọc file %lu KB",(unsigned long)(raw.length/1024)]);
             image=VCScaledImage([UIImage imageWithData:raw],limit);
-            // Bộ giải mã của hệ thống có thể trả ảnh trống với ảnh gốc lớn: bỏ kết quả đó, chờ ảnh đã chuẩn hóa trong store.
-            if(image && VCImageLooksBlack(image.CGImage)){image=nil;stagingBlank=YES;}
-            fromStaging=(image!=nil);
+            BOOL blank=image && VCImageLooksBlack(image.CGImage);
+            L([NSString stringWithFormat:@"STG giải mã: %@ blank=%d",image?[NSString stringWithFormat:@"%.0fx%.0f",image.size.width,image.size.height]:@"nil",blank]);
+            if(blank){image=nil;stagingBlank=YES;st[@"S"]=@"B";}
+            else{fromStaging=(image!=nil);st[@"S"]=image?@"✓":@"✗";}
         }
-        // 2) Đã vào store: lấy JPEG qua dataForID và giải mã bằng UIImage (đúng cách trình chỉnh sửa đọc ảnh).
+        // 2) Đã vào store: JPEG chuẩn hóa qua dataForID, giải mã bằng UIImage.
         NSData *data=nil;
-        if(!image && !stagingBlank){data=[VCStore dataForID:identifier];image=VCScaledImage([UIImage imageWithData:data],limit);}
+        if(!image && !stagingBlank){
+            data=[VCStore dataForID:identifier];
+            L(data.length?[NSString stringWithFormat:@"DATA dataForID %lu KB",(unsigned long)(data.length/1024)]:@"DATA dataForID = nil (không tạo được JPEG chuẩn hóa)");
+            st[@"D"]=data.length?@"✓":@"✗";
+            if(data.length){
+                image=VCScaledImage([UIImage imageWithData:data],limit);
+                L([NSString stringWithFormat:@"UI giải mã+thu nhỏ: %@",image?[NSString stringWithFormat:@"%.0fx%.0f",image.size.width,image.size.height]:@"nil"]);
+                st[@"U"]=image?@"✓":@"✗";
+            }
+            NSString *note=[VCStore decodeNoteForID:identifier];
+            st[@"N"]=note?:@"";L([NSString stringWithFormat:@"NORM %@",note?:@"(không có ghi chú)"]);
+        }
         // 3) Dự phòng: ImageIO từ dữ liệu JPEG.
-        if(!image && data.length){CGImageRef cg=VCThumbnailFromData(data,limit);if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}}
-        // 4) Dự phòng cuối: đọc thẳng file trong store.
-        if(!image && stored){CGImageRef cg=VCThumbnailFromURL(stored,limit);if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}}
-        // Thumbnail dựng từ file tạm chỉ hiển thị tạm, không cache (tránh giữ ảnh hỏng/trống sau khi nhập xong).
+        if(!image && data.length){
+            CGImageRef cg=VCThumbnailFromData(data,limit);
+            if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
+            st[@"I"]=image?@"✓":@"✗";L([NSString stringWithFormat:@"IIO từ data: %@",image?@"ok":@"nil"]);
+        }
+        // 4) Dự phòng cuối: ImageIO đọc thẳng file trong store.
+        if(!image && stored && !stagingBlank){
+            CGImageRef cg=VCThumbnailFromURL(stored,limit);
+            if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
+            st[@"F"]=image?@"✓":@"✗";L([NSString stringWithFormat:@"IIO từ file store: %@",image?@"ok":@"nil"]);
+        }
+        BOOL finalBlank=image && VCImageLooksBlack(image.CGImage);
+        st[@"B"]=image?(finalBlank?@"1":@"0"):@"-";
+        st[@"ms"]=[NSString stringWithFormat:@"%.0f",(NSProcessInfo.processInfo.systemUptime-t0)*1000];
+        L([NSString stringWithFormat:@"KẾT QUẢ: %@ blank=%@",image?@"có ảnh":(stagingBlank?@"bỏ (staging trống)":@"KHÔNG có ảnh"),st[@"B"]]);
+        // Thumbnail dựng từ file tạm chỉ hiển thị tạm, không cache.
         if(image && !fromStaging)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
+        NSDictionary *status=[st copy];NSArray<NSString *> *log=[lines copy];
         dispatch_async(dispatch_get_main_queue(),^{
             if(generation==self.renderGeneration)[self.pendingThumbs removeObjectForKey:key];
-            if(stagingBlank)return;
-            // Thumbnail tạm từ file nhập chỉ được dùng trong lúc đang nhập; không để nó ghi đè ảnh thật sau khi nhập xong.
-            if(fromStaging && (generation!=self.renderGeneration || !self.showingImportGrid))return;
             NSString *current=self.showingImportGrid?self.importItems[@(index)][@"id"]:(index<self.displayedIDs.count?self.displayedIDs[index]:nil);
-            if(![current isEqualToString:identifier])return;
+            NSString *event=nil;
+            if(stagingBlank)event=@"bỏ thumbnail tạm (ảnh trống)";
+            else if(fromStaging && (generation!=self.renderGeneration || !self.showingImportGrid))event=@"bỏ thumbnail tạm (đã nhập xong)";
+            else if(![current isEqualToString:identifier])event=@"ô đã đổi sang ảnh khác";
+            if(!event || !self.thumbStatus[identifier])self.thumbStatus[identifier]=status;
+            if(event){[self appendThumbLog:identifier lines:log event:event];[self refreshDebugOverlays];return;}
             NSIndexPath *path=[NSIndexPath indexPathForItem:index inSection:0];
             VCImageCell *cell=(VCImageCell *)[self.thumbs cellForItemAtIndexPath:path];
             if(image){
-                if([cell.identifier isEqualToString:identifier])cell.picture.image=image;
-                else if(!cell)[self.thumbs reloadItemsAtIndexPaths:@[path]];
+                if([cell.identifier isEqualToString:identifier]){cell.picture.image=image;event=generation==self.renderGeneration?@"đã gán vào ô":@"đã gán vào ô (gen cũ)";}
+                else if(!cell){[self.thumbs reloadItemsAtIndexPaths:@[path]];event=@"ô chưa hiện → reload";}
+                else event=@"ô đang hiện ảnh khác";
             } else {
-                // Đánh dấu ✗ để biết ảnh nào không tạo được thumbnail (không thử lại vô hạn).
                 [self.thumbFailures addObject:key];
                 [self.thumbs reloadItemsAtIndexPaths:@[path]];
+                event=@"THẤT BẠI (✗)";
             }
+            [self appendThumbLog:identifier lines:log event:event];[self refreshDebugOverlays];
         });
     }}];
 }
@@ -504,7 +666,7 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
     });
 }
 - (void)importReport {
-    NSString *report=[self.importSession report] ?: @"Chưa có lượt nhập ảnh trong phiên mở app này.";
+    NSString *report=[([self.importSession report] ?: @"Chưa có lượt nhập ảnh trong phiên mở app này.") stringByAppendingString:[self allThumbLogs]];
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Nhật ký nhập ảnh" message:report preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){UIPasteboard.generalPasteboard.string=report;}]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
@@ -616,6 +778,7 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
 - (void)menu {
     if(self.busy){[self importReport];return;}UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tùy chọn" message:nil preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Nhật ký nhập ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self importReport];}];}]];
+    [a addAction:[UIAlertAction actionWithTitle:self.debugOverlay?@"Tắt log trên ảnh":@"Bật log trên ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){self.debugOverlay=!self.debugOverlay;[NSUserDefaults.standardUserDefaults setBool:self.debugOverlay forKey:@"VCDebugOverlay"];[self refreshDebugOverlays];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Bắt đầu lại từ ảnh 1" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self updateState:^(NSMutableDictionary *s){s[@"start"]=@0;s[@"cursors"]=@{};}];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Xóa toàn bộ ảnh" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
         [self updateState:^(NSMutableDictionary *s){s[@"images"]=@[];s[@"start"]=@0;s[@"cursors"]=@{};}];}]];
