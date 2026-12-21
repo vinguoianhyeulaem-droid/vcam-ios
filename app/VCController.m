@@ -659,6 +659,34 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                 dispatch_semaphore_wait(attemptDone,DISPATCH_TIME_FOREVER);
                 if(!retry)break;
                 }
+                // Dự phòng: hệ thống không đưa được file thì thử lấy ảnh gốc trực tiếp qua PhotoKit (cần đã cấp quyền Ảnh).
+                if(!finalEntry) {
+                    NSString *assetID=results[index].assetIdentifier;
+                    PHAuthorizationStatus auth=[PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+                    [session record:[NSString stringWithFormat:@"item %lu dự phòng PhotoKit: assetID=%@ quyền=%ld (3=đủ, 4=giới hạn)",(unsigned long)index+1,assetID?@"có":@"không",(long)auth]];
+                    if(assetID && (auth==PHAuthorizationStatusAuthorized || auth==PHAuthorizationStatusLimited)) {
+                        PHAsset *asset=[PHAsset fetchAssetsWithLocalIdentifiers:@[assetID] options:nil].firstObject;
+                        if(!asset){
+                            [session record:[NSString stringWithFormat:@"item %lu PhotoKit: không tìm thấy asset",(unsigned long)index+1]];
+                        } else {
+                            NSMutableString *resources=[NSMutableString string];
+                            for(PHAssetResource *resource in [PHAssetResource assetResourcesForAsset:asset])
+                                [resources appendFormat:@"%ld:%@ ",(long)resource.type,resource.originalFilename];
+                            [session record:[NSString stringWithFormat:@"item %lu asset %lux%lu tài nguyên: %@",(unsigned long)index+1,(unsigned long)asset.pixelWidth,(unsigned long)asset.pixelHeight,resources]];
+                            PHImageRequestOptions *options=[PHImageRequestOptions new];
+                            options.networkAccessAllowed=YES;options.synchronous=YES;options.version=PHImageRequestOptionsVersionCurrent;
+                            [[PHImageManager defaultManager] requestImageDataAndOrientationForAsset:asset options:options resultHandler:^(NSData *imageData,NSString *dataUTI,CGImagePropertyOrientation orientation,NSDictionary *info){
+                                [session record:[NSString stringWithFormat:@"item %lu PhotoKit: %lu bytes uti=%@ trênCloud=%@ lỗi=%@",(unsigned long)index+1,(unsigned long)imageData.length,dataUTI?:@"-",info[PHImageResultIsInCloudKey]?:@"-",info[PHImageErrorKey]?:@"-"]];
+                                if(imageData.length && imageData.length<=64ULL*1024*1024) {
+                                    NSString *identifier=NSUUID.UUID.UUIDString,*path=[staging stringByAppendingPathComponent:identifier];
+                                    if([imageData writeToFile:path atomically:NO] && VCImageDimensions([NSURL fileURLWithPath:path])!=nil) {
+                                        finalEntry=@{@"id":identifier,@"path":path};@synchronized(slots){slots[index]=finalEntry;}
+                                    } else [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+                                }
+                            }];
+                        }
+                    }
+                }
                 NSDictionary *owned=finalEntry;
                 dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
                 dispatch_group_leave(group);
