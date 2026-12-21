@@ -615,12 +615,26 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                 dispatch_semaphore_t done=dispatch_semaphore_create(0);
                 NSTimeInterval requested=NSProcessInfo.processInfo.systemUptime;
                 [session record:[NSString stringWithFormat:@"item %lu provider request",(unsigned long)index+1]];
-                [provider loadFileRepresentationForTypeIdentifier:@"public.image" completionHandler:^(NSURL *url,NSError *error){@autoreleasepool {
-                    NSDictionary *entry=nil;
+                // Thử "public.image" trước; nếu hệ thống báo lỗi thì thử lần lượt các loại dữ liệu thật của ảnh (jpeg, heic...).
+                NSMutableArray<NSString *> *types=[NSMutableArray arrayWithObject:@"public.image"];
+                for(NSString *type in provider.registeredTypeIdentifiers) {
+                    BOOL imageLike=[type hasPrefix:@"public."] && ([type containsString:@"jpeg"]||[type containsString:@"heic"]||[type containsString:@"heif"]||[type containsString:@"png"]||[type containsString:@"tiff"]||[type containsString:@"image"]||[type containsString:@"raw"]||[type containsString:@"dng"]);
+                    if(imageLike && ![types containsObject:type])[types addObject:type];
+                }
+                [session record:[NSString stringWithFormat:@"item %lu loại dữ liệu: %@",(unsigned long)index+1,[provider.registeredTypeIdentifiers componentsJoinedByString:@", "]]];
+                __block void (^attempt)(NSUInteger)=nil;
+                attempt=^(NSUInteger attemptIndex){
+                NSString *type=types[attemptIndex];
+                [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url,NSError *error){@autoreleasepool {
+                    NSDictionary *entry=nil;BOOL retry=NO;
                     @try {
-                        [session record:[NSString stringWithFormat:@"item %lu provider returned after %.1f ms error=%ld",(unsigned long)index+1,
+                        [session record:[NSString stringWithFormat:@"item %lu provider(%@) returned after %.1f ms error=%ld",(unsigned long)index+1,type,
                             (NSProcessInfo.processInfo.systemUptime-requested)*1000,(long)error.code]];
-                        if(error || !url)return;
+                        if(error || !url){
+                            [session record:[NSString stringWithFormat:@"item %lu lỗi nhận file (%@): %@ code=%ld · %@",(unsigned long)index+1,type,error.domain,(long)error.code,error.localizedDescription]];
+                            retry=(attemptIndex+1<types.count);
+                            return;
+                        }
                         NSDictionary *attrs=[[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
                         unsigned long long bytes=[attrs[NSFileSize] unsignedLongLongValue];
                         if(![attrs[NSFileType] isEqual:NSFileTypeRegular] || !bytes || bytes>64ULL*1024*1024){[session record:@"file size/type rejected"];return;}
@@ -637,12 +651,17 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                         if(!valid){[[NSFileManager defaultManager] removeItemAtPath:path error:nil];return;}
                         entry=@{@"id":identifier,@"path":path};@synchronized(slots){slots[index]=entry;}
                     } @finally {
-                        NSDictionary *owned=entry;
-                        dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
-                        dispatch_semaphore_signal(done);
+                        if(retry){attempt(attemptIndex+1);}
+                        else{
+                            NSDictionary *owned=entry;
+                            dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
+                            dispatch_semaphore_signal(done);
+                        }
                     }
                 }}];
-                dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);dispatch_group_leave(group);
+                };
+                attempt(0);
+                dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);attempt=nil;dispatch_group_leave(group);
             }}];
         }
         dispatch_group_notify(group,self.worker,^{
