@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #import <substrate.h>
 #import "../shared/VCMessaging.h"
+#import "VCCameraNotice.h"
 
 static char VCDataKey;
 static char VCImageKey;
@@ -366,6 +367,7 @@ static void VCCapture(AVCapturePhotoOutput *output, SEL cmd, AVCapturePhotoSetti
         originalCapture(output, cmd, settings, delegate);
         return;
     }
+    VCNoteCamera(VCDeviceForConnection([output connectionWithMediaType:AVMediaTypeVideo]));
     VCDelegate *proxy = [VCDelegate new];
     proxy.original = delegate;
     proxy.key = [NSString stringWithFormat:@"%p:%lld", output, settings.uniqueID];
@@ -400,6 +402,7 @@ static void VCStill(id self, SEL cmd, AVCaptureConnection *connection, void (^co
         originalStill(self, cmd, connection, completion);
         return;
     }
+    VCNoteCamera(VCDeviceForConnection(connection));
     originalStill(self, cmd, connection, ^(CMSampleBufferRef sample, NSError *error) {
         NSData *jpeg = (!error && sample) ? VCNext() : nil;
         CMSampleBufferRef replacement = jpeg ? VCSample(jpeg, sample) : NULL;
@@ -460,6 +463,7 @@ static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt
 
 static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, CMSampleBufferRef sampleBuffer, AVCaptureConnection *connection) {
     IMP orig = VCVideoOrigIMP([self class], _cmd);
+    VCNoteCameraFromFrame(connection);
     if (!orig || !sampleBuffer || !CMSampleBufferIsValid(sampleBuffer)) {
         if (orig) ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, sampleBuffer, connection);
         return;
@@ -574,6 +578,7 @@ __attribute__((constructor)) static void VCInitialize(void) {
                             (IMP *)&originalPhotoJPEG);
         }
 
+        VCCameraNoticeInstall();
         NSLog(@"[VCAM_IOS] v0.3.0 photo + video capture hooks installed %@", bundle);
     }
 }
