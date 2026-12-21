@@ -612,7 +612,6 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         for(NSUInteger index=0;index<results.count;index++) {
             NSItemProvider *provider=results[index].itemProvider;dispatch_group_enter(group);
             [self.importQueue addOperationWithBlock:^{@autoreleasepool {
-                dispatch_semaphore_t done=dispatch_semaphore_create(0);
                 NSTimeInterval requested=NSProcessInfo.processInfo.systemUptime;
                 [session record:[NSString stringWithFormat:@"item %lu provider request",(unsigned long)index+1]];
                 // Thử "public.image" trước; nếu hệ thống báo lỗi thì thử lần lượt các loại dữ liệu thật của ảnh (jpeg, heic...).
@@ -622,11 +621,13 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                     if(imageLike && ![types containsObject:type])[types addObject:type];
                 }
                 [session record:[NSString stringWithFormat:@"item %lu loại dữ liệu: %@",(unsigned long)index+1,[provider.registeredTypeIdentifiers componentsJoinedByString:@", "]]];
-                __block void (^attempt)(NSUInteger)=nil;
-                attempt=^(NSUInteger attemptIndex){
+                __block NSDictionary *finalEntry=nil;
+                for(NSUInteger attemptIndex=0;attemptIndex<types.count;attemptIndex++){
+                dispatch_semaphore_t attemptDone=dispatch_semaphore_create(0);
                 NSString *type=types[attemptIndex];
+                __block BOOL retry=NO;
                 [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url,NSError *error){@autoreleasepool {
-                    NSDictionary *entry=nil;BOOL retry=NO;
+                    NSDictionary *entry=nil;
                     @try {
                         [session record:[NSString stringWithFormat:@"item %lu provider(%@) returned after %.1f ms error=%ld",(unsigned long)index+1,type,
                             (NSProcessInfo.processInfo.systemUptime-requested)*1000,(long)error.code]];
@@ -651,17 +652,16 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                         if(!valid){[[NSFileManager defaultManager] removeItemAtPath:path error:nil];return;}
                         entry=@{@"id":identifier,@"path":path};@synchronized(slots){slots[index]=entry;}
                     } @finally {
-                        if(retry){attempt(attemptIndex+1);}
-                        else{
-                            NSDictionary *owned=entry;
-                            dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
-                            dispatch_semaphore_signal(done);
-                        }
+                        finalEntry=entry;
+                        dispatch_semaphore_signal(attemptDone);
                     }
                 }}];
-                };
-                attempt(0);
-                dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);attempt=nil;dispatch_group_leave(group);
+                dispatch_semaphore_wait(attemptDone,DISPATCH_TIME_FOREVER);
+                if(!retry)break;
+                }
+                NSDictionary *owned=finalEntry;
+                dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
+                dispatch_group_leave(group);
             }}];
         }
         dispatch_group_notify(group,self.worker,^{
