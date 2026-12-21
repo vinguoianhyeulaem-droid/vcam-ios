@@ -1,5 +1,6 @@
 #import "VCStore.h"
 #import "VCSequence.h"
+#import "VCPreviewSignal.h"
 #import "VCImageIO.h"
 #include <sys/file.h>
 #include <fcntl.h>
@@ -122,6 +123,7 @@
         flock(fd, LOCK_UN);
         close(fd);
     }
+    if (ok) VCPostPreviewChanged();
     return ok;
 }
 
@@ -186,6 +188,7 @@
         flock(fd, LOCK_UN);
         close(fd);
     }
+    if (ok) VCPostPreviewChanged();
     return ok;
 }
 
@@ -245,27 +248,78 @@
 
 + (BOOL)saveImage:(NSData *)data identifier:(NSString *)identifier {
     if (![self validID:identifier] || !data.length || data.length > 8 * 1024 * 1024) return NO;
-    int fd = [self imageLock:identifier];
-    if (fd < 0) return NO;
+    int stateFD = [self lock];
+    if (stateFD < 0) return NO;
     BOOL ok = NO;
     @try {
-        ok = [data writeToFile:[self imagePath:identifier suffix:@".jpg"] atomically:YES];
-        if (ok) {
-            [[NSFileManager defaultManager] removeItemAtPath:[self imagePath:identifier suffix:@".source"] error:nil];
-            [[NSString stringWithFormat:@"luu tu trinh chinh sua | out=%luKB", (unsigned long)(data.length / 1024)]
-                writeToFile:[self imagePath:identifier suffix:@".note"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        // An edit and a preview must see a consistent file identity and bytes.
+        // Match the state -> image lock order used by nextForBundle and deletion.
+        int fd = [self imageLock:identifier];
+        if (fd < 0) return NO;
+        @try {
+            ok = [data writeToFile:[self imagePath:identifier suffix:@".jpg"] atomically:YES];
+            if (ok) {
+                [[NSFileManager defaultManager] removeItemAtPath:[self imagePath:identifier suffix:@".source"] error:nil];
+                [[NSString stringWithFormat:@"luu tu trinh chinh sua | out=%luKB", (unsigned long)(data.length / 1024)]
+                    writeToFile:[self imagePath:identifier suffix:@".note"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            }
+        } @finally {
+            flock(fd, LOCK_UN);
+            close(fd);
         }
+    } @finally {
+        flock(stateFD, LOCK_UN);
+        close(stateFD);
+    }
+    if (ok) VCPostPreviewChanged();
+    return ok;
+}
+
+// UUID changes on replacement. File identity changes on an edit of the same UUID.
+// A lazy .source -> .jpg warm may refresh the token once, without changing the image.
++ (NSString *)previewTokenForID:(NSString *)identifier {
+    NSURL *url = [self imageURLForID:identifier];
+    struct stat st;
+    if (!url || stat(url.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return nil;
+    return [NSString stringWithFormat:@"%@:%@:%llu:%lld:%lld:%ld",
+        identifier, url.pathExtension, (unsigned long long)st.st_ino,
+        (long long)st.st_size, (long long)st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec];
+}
+
++ (NSDictionary *)previewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken {
+    int fd = [self lock];
+    if (fd < 0) return @{@"available": @NO, @"error": @"store-lock"};
+    @try {
+        NSDictionary *s = [self read];
+        NSArray *ids = s[@"images"];
+        if (![bundle isKindOfClass:NSString.class] || ![s[@"enabled"] boolValue] || ![s[@"targets"] containsObject:bundle] || !ids.count)
+            return @{@"available": @NO, @"error": @"disabled-or-unselected"};
+        NSNumber *saved = s[@"cursors"][bundle];
+        NSUInteger index = VCSequenceIndex(ids.count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
+        NSString *identifier = ids[index];
+        NSString *token = [self previewTokenForID:identifier];
+        if (!token.length) return @{@"available": @NO, @"error": @"image-missing"};
+        if ([knownToken isEqualToString:token]) return @{@"available": @YES, @"unchanged": @YES, @"token": token};
+
+        // Same cursor calculation as nextForBundle, but no state/cursor write.
+        NSData *data = [self dataForID:identifier];
+        if (!data.length || data.length > 8 * 1024 * 1024)
+            return @{@"available": @NO, @"error": @"image-missing"};
+        // dataForID may have created the lazy JPEG; identify the final file.
+        token = [self previewTokenForID:identifier];
+        if (!token.length) return @{@"available": @NO, @"error": @"image-missing"};
+        return @{@"available": @YES, @"token": token, @"jpeg": data, @"index": @(index), @"count": @(ids.count)};
     } @finally {
         flock(fd, LOCK_UN);
         close(fd);
     }
-    return ok;
 }
 
 + (NSDictionary *)nextForBundle:(NSString *)bundle {
     int fd = [self lock];
     if (fd < 0) return @{@"error": @"store-lock"};
     NSDictionary *result = nil;
+    BOOL cursorChanged = NO;
     @try {
         NSMutableDictionary *s = [self read];
         NSArray *ids = s[@"images"];
@@ -282,6 +336,7 @@
                 cursors[bundle] = @(VCSequenceNext(ids.count, index));
                 s[@"cursors"] = cursors;
                 if ([s writeToFile:[self path] atomically:YES]) {
+                    cursorChanged = ids.count > 1;
                     result = @{
                         @"jpeg": data,
                         @"index": @(index),
@@ -297,6 +352,7 @@
         flock(fd, LOCK_UN);
         close(fd);
     }
+    if (cursorChanged) VCPostPreviewChanged();
     return result;
 }
 

@@ -15,6 +15,11 @@
     if ([name isEqualToString:@"next"]) {
         return [VCStore nextForBundle:bundle];
     }
+    if ([name isEqualToString:@"preview"]) {
+        NSString *knownToken = info[@"token"];
+        if (![knownToken isKindOfClass:NSString.class] || knownToken.length > 512) knownToken = nil;
+        return [VCStore previewForBundle:bundle knownToken:knownToken];
+    }
     NSDictionary *state = [VCStore state];
     NSArray *targets = [state[@"targets"] isKindOfClass:NSArray.class] ? state[@"targets"] : @[];
     NSArray *images = [state[@"images"] isKindOfClass:NSArray.class] ? state[@"images"] : @[];
@@ -38,6 +43,7 @@ int main(int argc, char **argv) {
         rocketbootstrap_distributedmessagingcenter_apply(center);
         [center registerForMessageName:@"status" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"next" target:server selector:@selector(message:userInfo:)];
+        [center registerForMessageName:@"preview" target:server selector:@selector(message:userInfo:)];
         [center runServerOnCurrentThread];
         NSLog(@"[VCAM_IOS] daemon ready");
         [[NSRunLoop currentRunLoop] run];
