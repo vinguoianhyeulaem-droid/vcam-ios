@@ -375,10 +375,14 @@
             if (!data.length || data.length > 8 * 1024 * 1024) {
                 result = @{@"error": @"image-missing"};
             } else {
-                cursors[bundle] = @(VCSequenceNext(ids.count, index));
-                s[@"cursors"] = cursors;
-                if ([s writeToFile:[self path] atomically:YES]) {
-                    cursorChanged = ids.count > 1;
+                NSNumber *setting = s[@"advanceAfterCapture"];
+                BOOL advance = ids.count > 1 && (!setting || setting.boolValue);
+                if (advance) {
+                    cursors[bundle] = @(VCSequenceNext(ids.count, index));
+                    s[@"cursors"] = cursors;
+                }
+                if (!advance || [s writeToFile:[self path] atomically:YES]) {
+                    cursorChanged = advance;
                     result = @{
                         @"jpeg": data,
                         @"index": @(index),

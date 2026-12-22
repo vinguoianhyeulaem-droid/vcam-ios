@@ -293,6 +293,9 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 @property(nonatomic,strong) UILabel *number;
 @property(nonatomic,copy) NSString *identifier;
 @property(nonatomic,strong) UIButton *debugButton;
+@property(nonatomic,strong) UIButton *deleteButton;
+@property(nonatomic,strong) UILabel *addLabel;
+@property(nonatomic,copy) void (^onDeleteTap)(void);
 @property(nonatomic,strong) UILabel *debugLabel;
 @property(nonatomic,copy) void (^onDebugTap)(void);
 @end
@@ -307,6 +310,12 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         self.number.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.65];
         self.number.font=[UIFont boldSystemFontOfSize:12];self.number.textAlignment=NSTextAlignmentCenter;
         self.number.translatesAutoresizingMaskIntoConstraints=NO;[self.contentView addSubview:self.number];
+        self.addLabel=[UILabel new];
+        self.addLabel.text=@"+ Thêm ảnh";
+        self.addLabel.textColor=UIColor.systemBlueColor;
+        self.addLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        self.addLabel.translatesAutoresizingMaskIntoConstraints=NO;
+        [self.contentView addSubview:self.addLabel];
         // Lớp log chẩn đoán ở đáy ô: chạm vào để xem đầy đủ.
         self.debugButton=[UIButton buttonWithType:UIButtonTypeCustom];
         self.debugButton.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.72];
@@ -316,6 +325,20 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         self.debugLabel.font=[UIFont monospacedSystemFontOfSize:8 weight:UIFontWeightRegular];
         self.debugLabel.userInteractionEnabled=NO;self.debugLabel.translatesAutoresizingMaskIntoConstraints=NO;
         [self.debugButton addSubview:self.debugLabel];[self.contentView addSubview:self.debugButton];
+        self.deleteButton=[UIButton buttonWithType:UIButtonTypeSystem];
+        [self.deleteButton setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
+        self.deleteButton.tintColor=UIColor.systemRedColor;
+        self.deleteButton.accessibilityLabel=@"Xóa ảnh";
+        self.deleteButton.translatesAutoresizingMaskIntoConstraints=NO;
+        [self.deleteButton addTarget:self action:@selector(deleteTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:self.deleteButton];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.addLabel.centerXAnchor constraintEqualToAnchor:self.contentView.centerXAnchor],
+            [self.addLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+            [self.deleteButton.topAnchor constraintEqualToAnchor:self.contentView.topAnchor],
+            [self.deleteButton.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor],
+            [self.deleteButton.widthAnchor constraintEqualToConstant:44],
+            [self.deleteButton.heightAnchor constraintEqualToConstant:44]]];
         [NSLayoutConstraint activateConstraints:@[
             [self.debugLabel.topAnchor constraintEqualToAnchor:self.debugButton.topAnchor constant:2],
             [self.debugLabel.bottomAnchor constraintEqualToAnchor:self.debugButton.bottomAnchor constant:-2],
@@ -337,8 +360,9 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     }
     return self;
 }
-- (void)prepareForReuse {[super prepareForReuse];self.picture.image=nil;self.identifier=nil;self.number.text=nil;self.debugLabel.text=nil;self.debugButton.hidden=YES;self.onDebugTap=nil;}
+- (void)prepareForReuse {[super prepareForReuse];self.picture.image=nil;self.identifier=nil;self.number.text=nil;self.debugLabel.text=nil;self.debugButton.hidden=YES;self.onDebugTap=nil;self.onDeleteTap=nil;}
 - (void)debugTapped {if(self.onDebugTap)self.onDebugTap();}
+- (void)deleteTapped {if(self.onDeleteTap)self.onDeleteTap();}
 @end
 @interface VCPhotoEditor : UIViewController
 @property(nonatomic,strong) UIImage *original;
@@ -402,9 +426,12 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (void)save {if(self.completion)self.completion([self.selected.allObjects sortedArrayUsingSelector:@selector(compare:)]);[self cancel];}
 - (void)cancel {[self dismissViewControllerAnimated:YES completion:nil];}
 @end
-@interface VCController () <PHPickerViewControllerDelegate,UICollectionViewDataSource,UICollectionViewDelegateFlowLayout>
+@interface VCController () <PHPickerViewControllerDelegate,UICollectionViewDataSource,UICollectionViewDelegateFlowLayout,UIGestureRecognizerDelegate>
+@property(nonatomic) BOOL movingImage;
+@property(nonatomic,strong) UILongPressGestureRecognizer *imagePress;
 @property(nonatomic,strong) UISwitch *enabled;
 @property(nonatomic,strong) UISwitch *multiple;
+@property(nonatomic,strong) UISwitch *advanceAfterCapture;
 @property(nonatomic,strong) UIButton *target;
 
 @property(nonatomic,strong) UICollectionView *thumbs;
@@ -460,9 +487,10 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.thumbLogs=[NSMutableDictionary dictionary];self.thumbStatus=[NSMutableDictionary dictionary];self.thumbEvents=[NSMutableDictionary dictionary];
     self.logEpoch=NSProcessInfo.processInfo.systemUptime;
     {id flag=[NSUserDefaults.standardUserDefaults objectForKey:@"VCDebugOverlay"];self.debugOverlay=flag?[flag boolValue]:YES;}
-    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Chọn ảnh" style:UIBarButtonItemStylePlain target:self action:@selector(choose)];
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal"] style:UIBarButtonItemStylePlain target:self action:@selector(menu)];
     self.enabled=[UISwitch new];self.multiple=[UISwitch new];
+    self.advanceAfterCapture=[UISwitch new];
+    [self.advanceAfterCapture addTarget:self action:@selector(advanceAfterCaptureChanged) forControlEvents:UIControlEventValueChanged];
     [self.enabled addTarget:self action:@selector(switches) forControlEvents:UIControlEventValueChanged];
     [self.multiple addTarget:self action:@selector(multipleChanged) forControlEvents:UIControlEventValueChanged];
     self.target=[self button:@"Chọn app target" action:@selector(targets)];
@@ -473,9 +501,14 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.thumbs.backgroundColor=UIColor.clearColor;self.thumbs.dataSource=self;self.thumbs.delegate=self;
     self.thumbs.alwaysBounceVertical=NO;self.thumbs.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;self.thumbs.accessibilityLabel=@"Danh sách ảnh";
     [self.thumbs registerClass:VCImageCell.class forCellWithReuseIdentifier:@"image"];
+    self.imagePress=[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(imagePressed:)];
+    self.imagePress.minimumPressDuration=.35;
+    self.imagePress.delegate=self;
+    [self.thumbs addGestureRecognizer:self.imagePress];
     self.gridHeight=[self.thumbs.heightAnchor constraintEqualToConstant:0];self.gridHeight.active=YES;
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[[self row:@"Bật ứng dụng" control:self.enabled],
-        [self row:@"Chọn nhiều ảnh" control:self.multiple],self.target,self.status,self.thumbs]];
+        [self row:@"Chọn nhiều ảnh" control:self.multiple],
+        [self row:@"Tự chuyển ảnh sau khi chụp" control:self.advanceAfterCapture],self.target,self.status,self.thumbs]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];[scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
@@ -491,8 +524,9 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [alert addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:alert animated:YES completion:nil];
 }
 - (void)updateBusyUI {
-    self.enabled.enabled=!self.busy;self.multiple.enabled=!self.busy;self.target.enabled=!self.busy;
-    self.navigationItem.rightBarButtonItem.enabled=!self.busy;
+    self.enabled.enabled=!self.busy;
+    self.multiple.enabled=self.enabled.enabled;self.target.enabled=self.enabled.enabled;
+    self.advanceAfterCapture.enabled=!self.busy && self.multiple.on;
     if(self.busy)self.status.text=@"Đang xử lý ảnh…";
 }
 - (void)updateState:(void (^)(NSMutableDictionary *))block {
@@ -524,8 +558,14 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         });
     });
 }
+- (void)advanceAfterCaptureChanged {
+    if(self.busy || !self.multiple.on)return;
+    BOOL advance=self.advanceAfterCapture.on;
+    [self updateState:^(NSMutableDictionary *state){state[@"advanceAfterCapture"]=@(advance);}];
+}
 - (BOOL)importing {return self.importSession && !self.importSession.finished;}
-- (NSUInteger)gridCount {return self.showingImportGrid?self.importSession.total:self.displayedIDs.count;}
+- (BOOL)hasAddTile {return !self.showingImportGrid;}
+- (NSUInteger)gridCount {return self.showingImportGrid?self.importSession.total:self.displayedIDs.count+[self hasAddTile];}
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];[self layoutImageGrid];
 }
@@ -540,16 +580,37 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         item=CGSizeMake(geometry.side,geometry.side);height=geometry.height;
     } else {
         // Chế độ 1 ảnh: hiện ảnh to, rộng hết chiều ngang.
-        item=CGSizeMake(width,floor(width*1.2));height=count?item.height:0;
+        item=CGSizeMake(width,floor(width*1.2));
+        height=self.showingImportGrid?(count?item.height:0):(self.displayedIDs.count?item.height+8:0)+64;
     }
     UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.thumbs.collectionViewLayout;
     if(fabs(layout.itemSize.width-item.width)>.5 || fabs(layout.itemSize.height-item.height)>.5){layout.itemSize=item;[layout invalidateLayout];}
     if(fabs(self.gridHeight.constant-height)>.5)self.gridHeight.constant=height;
 }
 - (NSInteger)collectionView:(UICollectionView *)view numberOfItemsInSection:(NSInteger)section {return (NSInteger)[self gridCount];}
+- (CGSize)collectionView:(UICollectionView *)view layout:(UICollectionViewLayout *)layout sizeForItemAtIndexPath:(NSIndexPath *)path {
+    CGSize size=((UICollectionViewFlowLayout *)layout).itemSize;
+    if(!self.multiple.on && [self hasAddTile] && path.item==self.displayedIDs.count)
+        size.height=64;
+    return size;
+}
 - (UICollectionViewCell *)collectionView:(UICollectionView *)view cellForItemAtIndexPath:(NSIndexPath *)path {
     VCImageCell *cell=[view dequeueReusableCellWithReuseIdentifier:@"image" forIndexPath:path];
     NSUInteger index=path.item;BOOL importing=self.showingImportGrid;
+    BOOL addTile=!importing && index==self.displayedIDs.count;
+    cell.addLabel.hidden=!addTile;
+    NSUInteger imageCount=self.displayedIDs.count;
+    cell.deleteButton.hidden=addTile || importing || index>=imageCount;
+    cell.onDeleteTap=nil;
+    if(addTile){
+        cell.identifier=nil;
+        cell.picture.image=nil;
+        cell.number.hidden=YES;
+        cell.contentView.layer.borderColor=UIColor.systemBlueColor.CGColor;
+        cell.accessibilityLabel=@"Thêm ảnh";
+        [self applyDebug:cell identifier:nil];
+        return cell;
+    }
     [self.importSession record:[NSString stringWithFormat:@"cellForItem #%lu importing=%d",(unsigned long)index+1,importing]];
     NSDictionary *entry=importing?self.importItems[@(index)]:nil;
     NSString *identifier=importing?entry[@"id"]:self.displayedIDs[index];
@@ -561,8 +622,10 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     BOOL selected=importing?self.importSession.previewIndex==index:[identifier isEqualToString:self.activeID];
     cell.contentView.layer.borderColor=selected?UIColor.systemBlueColor.CGColor:UIColor.separatorColor.CGColor;
     cell.accessibilityLabel=[NSString stringWithFormat:@"Ảnh %lu%@",(unsigned long)index+1,selected?@", đang chọn":@""];
-    cell.contentView.tag=(NSInteger)index;
-    if(!cell.contentView.gestureRecognizers.count)[cell.contentView addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(order:)]];
+    if(!cell.deleteButton.hidden){
+        __weak typeof(self) weakSelf=self;
+        cell.onDeleteTap=^{[weakSelf confirmDelete:identifier];};
+    }
     if(identifier && cell.picture.image)[self appendThumbLog:identifier lines:nil event:@"lấy từ cache"];
     if(identifier && !cell.picture.image && thumbFailed)[self appendThumbLog:identifier lines:nil event:@"đã thất bại trước đó (✗)"];
     if(identifier && !cell.picture.image && !thumbFailed)[self requestThumbnail:identifier fallback:entry[@"path"] index:index];
@@ -570,9 +633,15 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     return cell;
 }
 - (void)collectionView:(UICollectionView *)view didSelectItemAtIndexPath:(NSIndexPath *)path {
-    if(self.busy || self.showingImportGrid)return;NSUInteger index=path.item;if(index>=self.displayedIDs.count)return;
+    if(self.busy || self.showingImportGrid || self.movingImage)return;
+    NSUInteger index=path.item;
+    if(index==self.displayedIDs.count && [self hasAddTile]){
+        [self picker:self.multiple.on];
+        return;
+    }
+    if(index>=self.displayedIDs.count)return;
     NSString *identifier=self.displayedIDs[index];
-    [self openPhoto:identifier number:index+1];
+    [self showImageActions:identifier];
 }
 // ---- Log xử lý ảnh gắn lên từng ô ----
 - (void)appendThumbLog:(NSString *)identifier lines:(NSArray<NSString *> *)lines event:(NSString *)event {
@@ -719,11 +788,11 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
             VCImageCell *cell=(VCImageCell *)[self.thumbs cellForItemAtIndexPath:path];
             if(image){
                 if([cell.identifier isEqualToString:identifier]){cell.picture.image=image;event=generation==self.renderGeneration?@"đã gán vào ô":@"đã gán vào ô (gen cũ)";}
-                else if(!cell){[self.thumbs reloadItemsAtIndexPaths:@[path]];event=@"ô chưa hiện → reload";}
+                else if(!cell && !self.movingImage){[self.thumbs reloadItemsAtIndexPaths:@[path]];event=@"ô chưa hiện → reload";}
                 else event=@"ô đang hiện ảnh khác";
             } else {
                 [self.thumbFailures addObject:key];
-                [self.thumbs reloadItemsAtIndexPaths:@[path]];
+                if(!self.movingImage)[self.thumbs reloadItemsAtIndexPaths:@[path]];
                 event=@"THẤT BẠI (✗)";
             }
             [self appendThumbLog:identifier lines:log event:event];[self refreshDebugOverlays];
@@ -749,12 +818,13 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.showingImportGrid=NO;self.importItems=nil;self.importFailures=nil;
     self.stateSnapshot=state;NSArray<NSString *> *ids=state[@"images"] ?: @[];
     self.enabled.on=[state[@"enabled"] boolValue];self.multiple.on=[state[@"multiple"] boolValue];
-    [self updateBusyUI];
+    self.advanceAfterCapture.on=state[@"advanceAfterCapture"] ? [state[@"advanceAfterCapture"] boolValue] : YES;
     [self.target setTitle:[NSString stringWithFormat:@"Chọn app target · %lu app",(unsigned long)[state[@"targets"] count]] forState:UIControlStateNormal];
     if(!self.activeID || ![ids containsObject:self.activeID])self.activeID=ids.firstObject;
     [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];[self.thumbFailures removeAllObjects];++self.renderGeneration;
     self.displayedIDs=[ids copy];
-    self.status.text=ids.count?[NSString stringWithFormat:@"%lu ảnh · Chạm để xem và chỉnh sửa, giữ để sắp xếp.",(unsigned long)ids.count]:@"Chọn ảnh để bắt đầu";
+    [self updateBusyUI];
+    self.status.text=ids.count?@"Chạm để mở menu. Giữ rồi kéo để đổi vị trí.":@"Chọn ảnh để bắt đầu";
     [self.thumbs reloadData];[self layoutImageGrid];
     [self.importSession record:[NSString stringWithFormat:@"renderState gen=%lu ids=%lu multiple=%d",(unsigned long)self.renderGeneration,(unsigned long)ids.count,self.multiple.on]];
     // Chủ động yêu cầu thumbnail cho các ô nhìn thấy, không phụ thuộc vào lúc UIKit gọi cellForItem.
@@ -981,20 +1051,101 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         });
     }});
 }
-- (void)order:(UILongPressGestureRecognizer *)gesture {
-    if(self.busy||self.showingImportGrid||gesture.state!=UIGestureRecognizerStateBegan)return;
-    NSInteger index=gesture.view.tag;NSArray *ids=self.stateSnapshot[@"images"];if(index<0 || (NSUInteger)index>=ids.count)return;NSString *identifier=ids[index];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Sắp xếp ảnh" message:nil preferredStyle:UIAlertControllerStyleAlert];
-    NSArray *titles=@[@"Đưa lên trước",@"Đưa xuống sau",@"Xóa ảnh"];
-    for(NSUInteger action=0;action<titles.count;action++)[a addAction:[UIAlertAction actionWithTitle:titles[action] style:action==2?UIAlertActionStyleDestructive:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
-        [self updateState:^(NSMutableDictionary *s){NSMutableArray *list=[s[@"images"] mutableCopy];NSUInteger i=[list indexOfObject:identifier];if(i==NSNotFound)return;
-            if(action==0&&i>0)[list exchangeObjectAtIndex:i withObjectAtIndex:i-1];else if(action==1&&i+1<list.count)[list exchangeObjectAtIndex:i withObjectAtIndex:i+1];else if(action==2)[list removeObjectAtIndex:i];s[@"images"]=list;s[@"start"]=@0;s[@"cursors"]=@{};}];
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    for(UIView *view=touch.view;view && view!=self.thumbs;view=view.superview)
+        if([view isKindOfClass:UIControl.class])return NO;
+    return !self.busy && !self.showingImportGrid;
+}
+- (BOOL)collectionView:(UICollectionView *)view canMoveItemAtIndexPath:(NSIndexPath *)path {
+    return !self.busy && !self.showingImportGrid && self.displayedIDs.count>1 && path.item<self.displayedIDs.count;
+}
+- (NSIndexPath *)collectionView:(UICollectionView *)view targetIndexPathForMoveFromItemAtIndexPath:(NSIndexPath *)source toProposedIndexPath:(NSIndexPath *)destination {
+    return destination.item<self.displayedIDs.count?destination:source;
+}
+- (void)collectionView:(UICollectionView *)view moveItemAtIndexPath:(NSIndexPath *)source toIndexPath:(NSIndexPath *)destination {
+    NSArray *previous=self.displayedIDs;
+    if(source.item==destination.item || source.item>=previous.count || destination.item>=previous.count)return;
+    NSMutableArray *ordered=[previous mutableCopy];
+    NSString *identifier=ordered[source.item];
+    [ordered removeObjectAtIndex:source.item];
+    [ordered insertObject:identifier atIndex:destination.item];
+    self.displayedIDs=ordered;
+    self.busy=YES;
+    [self updateBusyUI];
+    dispatch_async(self.worker,^{
+        BOOL ok=[VCStore update:^(NSMutableDictionary *s){
+            if(![s[@"images"] isEqualToArray:previous])return;
+            s[@"images"]=ordered;
+            s[@"start"]=@0;
+            s[@"cursors"]=@{};
+        }];
+        dispatch_async(dispatch_get_main_queue(),^{
+            self.busy=NO;
+            [self refresh];
+            if(!ok)[self message:@"Không lưu được thứ tự ảnh."];
+        });
+    });
+}
+- (void)imagePressed:(UILongPressGestureRecognizer *)gesture {
+    CGPoint point=[gesture locationInView:self.thumbs];
+    if(gesture.state==UIGestureRecognizerStateBegan){
+        NSIndexPath *path=[self.thumbs indexPathForItemAtPoint:point];
+        if(path && [self collectionView:self.thumbs canMoveItemAtIndexPath:path])
+            self.movingImage=[self.thumbs beginInteractiveMovementForItemAtIndexPath:path];
+    } else if(self.movingImage){
+        if(gesture.state==UIGestureRecognizerStateChanged)[self.thumbs updateInteractiveMovementTargetPosition:point];
+        else {
+            self.movingImage=NO;
+            if(gesture.state==UIGestureRecognizerStateEnded)[self.thumbs endInteractiveMovement];
+            else [self.thumbs cancelInteractiveMovement];
+        }
+    }
+}
+- (void)confirmDelete:(NSString *)identifier {
+    if(self.busy || self.movingImage)return;
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Xóa ảnh khỏi VCAM?" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Xóa" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+        [self updateState:^(NSMutableDictionary *s){
+            NSMutableArray *images=[s[@"images"] mutableCopy];
+            [images removeObject:identifier];
+            s[@"images"]=images;
+            s[@"start"]=@0;
+            s[@"cursors"]=@{};
+        }];
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)showImageActions:(NSString *)identifier {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Ảnh trong VCAM" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Chọn ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        self.activeID=identifier;
+        [self updateState:^(NSMutableDictionary *s){
+            NSUInteger index=[s[@"images"] indexOfObject:identifier];
+            if(index==NSNotFound)return;
+            s[@"start"]=@(index);
+            s[@"cursors"]=@{};
+        }];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cắt" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        self.activeID=identifier;
+        [self crop];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Lật" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        self.activeID=identifier;
+        [self mirror];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Xem và chỉnh sửa" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSUInteger index=[self.displayedIDs indexOfObject:identifier];
+        if(index!=NSNotFound && !self.busy)[self openPhoto:identifier number:index+1];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)menu {
     if(self.busy){[self importReport];return;}UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tùy chọn" message:nil preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Nhật ký nhập ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self importReport];}];}]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Nhập hoặc thay bộ ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self choose];}];}]];
     [a addAction:[UIAlertAction actionWithTitle:self.debugOverlay?@"Tắt log trên ảnh":@"Bật log trên ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){self.debugOverlay=!self.debugOverlay;[NSUserDefaults.standardUserDefaults setBool:self.debugOverlay forKey:@"VCDebugOverlay"];[self refreshDebugOverlays];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Bắt đầu lại từ ảnh 1" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self updateState:^(NSMutableDictionary *s){s[@"start"]=@0;s[@"cursors"]=@{};}];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Xóa toàn bộ ảnh" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){

@@ -1,5 +1,12 @@
 # Nhật ký tối ưu import và đồng bộ ảnh
 
+## Quản lý ảnh ngay trong lưới
+
+- Thêm ô **+ Thêm ảnh** cuối lưới: đặt ảnh ở cuối trong chế độ nhiều ảnh, thay ảnh trong chế độ một ảnh. Nút góc phải cho phép xóa riêng từng ảnh khỏi VCAM sau khi xác nhận.
+- Chạm một lần để mở **Chọn ảnh**, **Cắt**, **Lật** hoặc mở trình chỉnh sửa. Nhấn giữ rồi kéo để đổi thứ tự, không cần bật chế độ riêng. Ô thêm không tham gia kéo. **Chọn ảnh** đặt ảnh cho lần chụp tiếp theo; đổi thứ tự hoặc xóa ảnh đặt lại chuỗi từ đầu.
+- Thêm **Tự chuyển ảnh sau khi chụp** ngay dưới **Chọn nhiều ảnh**. Mặc định bật như trước: app target tiến đến ảnh sau và quay về đầu sau ảnh cuối. Tắt thì mỗi app target giữ ảnh đang tới lượt; bật lại tiếp tục từ ảnh đó. Xem trước không tự tăng con trỏ. Không thay cache hay giới hạn giải mã.
+- Cần thử trên iPhone: kéo qua nhiều hàng, hủy kéo, thêm/xóa ở cả hai chế độ và chụp liên tiếp khi bật/tắt công tắc. Đã thêm ca kiểm thử kho ảnh cho việc giữ ảnh, bật lại và quay vòng.
+
 ## 2026-12-22 — Ưu tiên nhận ảnh hiện tại từ Photos
 
 - Đổi chế độ của PHPicker từ `Automatic` sang `Current` trong [VCController.m](app/VCController.m) để ưu tiên biểu diễn hiện tại của ảnh và tránh chuyển mã khi có thể. Đường nhận bằng file vẫn chạy trước; giữ các phương án dự phòng PhotoKit, dữ liệu của provider và UIImage.

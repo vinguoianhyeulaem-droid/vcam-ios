@@ -77,6 +77,14 @@ int main(void) {
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"enabled"]=@YES;s[@"targets"]=@[@"test.target"];s[@"start"]=@1;s[@"cursors"]=@{};}],@"enable and target");
         NSDictionary *next=[VCTestStore nextForBundle:@"test.target"];
         Check([next[@"index"] unsignedIntegerValue]==1 && [next[@"count"] unsignedIntegerValue]==3 && [next[@"jpeg"] length]>0,@"start/next contract");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@NO;}],@"pause automatic advance");
+        for (NSUInteger attempt=0;attempt<2;attempt++) {
+            NSDictionary *repeat=[VCTestStore nextForBundle:@"test.target"];
+            Check([repeat[@"index"] isEqual:@2] && [repeat[@"jpeg"] length]>0,@"paused capture repeats current image");
+        }
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@YES;}],@"resume automatic advance");
+        Check([[VCTestStore nextForBundle:@"test.target"][@"index"] isEqual:@2],@"resume from held image");
+        Check([[VCTestStore nextForBundle:@"test.target"][@"index"] isEqual:@0],@"automatic advance wraps");
         Check([[VCTestStore nextForBundle:@"other.target"][@"error"] isEqual:@"disabled-or-unselected"],@"target filter");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"enabled"]=@NO;}],@"disable");
         Check([VCTestStore nextForBundle:@"test.target"][@"jpeg"]==nil,@"disabled stays disabled");
