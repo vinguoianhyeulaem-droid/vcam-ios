@@ -789,7 +789,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 }
 - (void)presentPhotoPicker:(BOOL)append {
     self.append=append;PHPickerConfiguration *config=[[PHPickerConfiguration alloc] initWithPhotoLibrary:PHPhotoLibrary.sharedPhotoLibrary];
-    config.preferredAssetRepresentationMode=PHPickerConfigurationAssetRepresentationModeAutomatic;
+    config.preferredAssetRepresentationMode=PHPickerConfigurationAssetRepresentationModeCurrent;
     config.filter=PHPickerFilter.imagesFilter;config.selectionLimit=self.multiple.on?0:1;config.selection=PHPickerConfigurationSelectionOrdered;
     PHPickerViewController *picker=[[PHPickerViewController alloc] initWithConfiguration:config];picker.delegate=self;[self presentViewController:picker animated:YES completion:nil];
 }
