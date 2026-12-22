@@ -263,8 +263,84 @@ static inline BOOL VCJPEGLooksBlack(NSData *data) {
     return black;
 }
 
+// Conservative no-reencode path: one complete, upright, small JFIF JPEG.
+// Reject all arbitrary APP/COM metadata, profiles, thumbnails, trailing bytes
+// and unusual JPEG coding; the normal pipeline preserves its previous behavior.
+static inline BOOL VCJPEGHasOnlySafeSegments(NSData *data) {
+    const uint8_t *b = data.bytes;
+    NSUInteger n = data.length, p = 2;
+    if (n < 4 || b[0] != 0xff || b[1] != 0xd8) return NO;
+    BOOL frame = NO, scan = NO, entropy = NO, jfif = NO;
+    while (p < n) {
+        if (entropy) {
+            while (p < n && b[p] != 0xff) p++;
+            if (p >= n) return NO;
+        }
+        if (b[p++] != 0xff) return NO;
+        while (p < n && b[p] == 0xff) p++;
+        if (p >= n) return NO;
+        uint8_t marker = b[p++];
+        if (entropy && (marker == 0x00 || (marker >= 0xd0 && marker <= 0xd7))) continue;
+        entropy = NO;
+        if (marker == 0xd9) return frame && scan && jfif && p == n;
+        if (p + 2 > n) return NO;
+        NSUInteger length = ((NSUInteger)b[p] << 8) | b[p+1];
+        if (length < 2 || length > n-p) return NO;
+        const uint8_t *payload = b+p+2;
+        if (marker == 0xe0) {
+            // Only a plain JFIF header with no embedded thumbnail.
+            if (jfif || frame || length != 16 || memcmp(payload,"JFIF\0",5)!=0 ||
+                payload[5] != 1 || payload[12] != 0 || payload[13] != 0) return NO;
+            jfif = YES;
+        } else if (marker == 0xc0 || marker == 0xc2) {
+            if (frame || length < 8 || payload[0] != 8) return NO;
+            NSUInteger h = ((NSUInteger)payload[1]<<8)|payload[2];
+            NSUInteger w = ((NSUInteger)payload[3]<<8)|payload[4];
+            if (!w || !h || w > 1600 || h > 1600 || payload[5]!=3 || length!=17) return NO;
+            frame = YES;
+        } else if (marker == 0xda) {
+            if (!frame || length < 6) return NO;
+            scan = YES;
+            entropy = YES;
+        } else if (marker != 0xdb && marker != 0xc4 && marker != 0xdd) {
+            return NO;
+        }
+        p += length;
+    }
+    return NO;
+}
+static inline NSData *VCCompatibleJPEG(NSURL *url, NSString **note) {
+    if (!url) return nil;
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
+    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+    if (![attrs[NSFileType] isEqual:NSFileTypeRegular] || size < 4 || size > 8ULL*1024*1024) return nil;
+    NSData *data = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
+    if (!data.length || data.length > 8ULL*1024*1024 || !VCJPEGHasOnlySafeSegments(data)) return nil;
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data,
+        (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCache:@NO});
+    if (!source) return nil;
+    NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    NSUInteger w=[props[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntegerValue];
+    NSUInteger h=[props[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
+    NSUInteger o=[props[(__bridge NSString *)kCGImagePropertyOrientation] unsignedIntegerValue];
+    BOOL ok = [(__bridge NSString *)CGImageSourceGetType(source) isEqualToString:@"public.jpeg"] &&
+        CGImageSourceGetCount(source)==1 && CGImageSourceGetStatusAtIndex(source,0)==kCGImageStatusComplete &&
+        w && h && w<=1600 && h<=1600 && (o==0 || o==1) &&
+        [props[(__bridge NSString *)kCGImagePropertyColorModel] isEqualToString:(__bridge NSString *)kCGImagePropertyColorModelRGB] &&
+        [props[(__bridge NSString *)kCGImagePropertyDepth] unsignedIntegerValue]==8;
+    CGImageRef thumb = ok ? VCThumbnailWithOptions(source,96,YES,YES) : NULL;
+    ok = ok && thumb && !VCImageLooksBlack(thumb);
+    if (thumb) CGImageRelease(thumb);
+    CFRelease(source);
+    if (!ok) return nil;
+    if (note) *note=[NSString stringWithFormat:@"public.jpeg %lux%lu depth=8 o=1 | JPEG original compatible (no reencode)",(unsigned long)w,(unsigned long)h];
+    return data;
+}
+
 // Như VCNormalizedJPEG nhưng trả thêm mô tả cách giải mã để ghi nhật ký.
 static inline NSData *VCNormalizedJPEGEx(NSURL *url, NSString **note) {
+    NSData *compatible = VCCompatibleJPEG(url, note);
+    if (compatible) return compatible;
     NSString *decode = nil;
     CGImageRef image = VCCreateNormalizedImage(url, 1600, &decode);
     if (!image) { if (note) *note = decode ?: @"khong giai ma duoc"; return nil; }

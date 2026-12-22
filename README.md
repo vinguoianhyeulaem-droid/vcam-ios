@@ -1,3 +1,3 @@
-# VCAM iOS 0.2.9
+# VCAM iOS 0.2.11
 
-Bản này giữ bản sửa nhập ảnh 0.2.8 và thêm cập nhật preview ảnh tự động khi app target còn mở. Đọc LIVE_PREVIEW_0.2.9.md để biết thay đổi và cách áp dụng, IMPORT_FIX_0.2.8.md cho luồng import. Các tài liệu FAST_IMPORT.md, PROGRESSIVE_IMPORT.md, GRID_AND_MODES.md mô tả lịch sử. Chưa build hoặc kiểm thử trên iOS.
+Giữ bản vá import 0.2.8 và live refresh 0.2.9/0.2.10. Tách import, thumbnail và chuẩn hóa JPEG; ưu tiên ảnh đang cần. Đọc FAST_PIPELINE_0.2.11.md, FAST_LIVE_0.2.10.md, LIVE_PREVIEW_0.2.9.md, IMPORT_FIX_0.2.8.md. Chưa build hoặc kiểm thử iOS.

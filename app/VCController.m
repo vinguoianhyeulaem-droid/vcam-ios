@@ -23,7 +23,7 @@ static CGImageRef VCThumbnailFromSource(CGImageSourceRef source,NSUInteger limit
 }
 static CGImageRef VCThumbnailFromURL(NSURL *url,NSUInteger limit) {
     if(!url)return NULL;
-    return VCThumbnailFromSource(CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL),limit);
+    return VCThumbnailFromSource(CGImageSourceCreateWithURL((__bridge CFURLRef)url,(__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO}),limit);
 }
 static CGImageRef VCThumbnailFromData(NSData *data,NSUInteger limit) {
     if(!data.length)return NULL;
@@ -446,13 +446,13 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.9";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.11";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
     self.displayQueue=[NSOperationQueue new];self.displayQueue.maxConcurrentOperationCount=2;
     self.displayQueue.qualityOfService=NSQualityOfServiceUserInitiated;
-    self.prepareQueue=[NSOperationQueue new];self.prepareQueue.maxConcurrentOperationCount=2;
+    self.prepareQueue=[NSOperationQueue new];self.prepareQueue.maxConcurrentOperationCount=1;
     self.prepareQueue.qualityOfService=NSQualityOfServiceUtility;
     self.imageCache=[NSCache new];self.imageCache.totalCostLimit=20*1024*1024;
     self.imageVersions=[NSMutableDictionary dictionary];self.stateSnapshot=@{};
@@ -656,55 +656,62 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         UIImage *image=nil;BOOL fromStaging=NO,stagingBlank=NO;
         NSURL *stored=[VCStore imageURLForID:identifier];
         L([NSString stringWithFormat:@"store=%@ staging=%@",stored?stored.pathExtension:@"chưa có",fallback?@"có":@"không"]);
-        // 1) Đang nhập ảnh, file chưa vào store: đọc file tạm vào RAM rồi giải mã bằng UIImage.
-        if(!stored && fallback){
-            NSData *raw=[NSData dataWithContentsOfFile:fallback options:0 error:nil];
-            L([NSString stringWithFormat:@"STG đọc file %lu KB",(unsigned long)(raw.length/1024)]);
-            image=VCScaledImage([UIImage imageWithData:raw],limit);
-            BOOL blank=image && VCImageLooksBlack(image.CGImage);
-            L([NSString stringWithFormat:@"STG giải mã: %@ blank=%d",image?[NSString stringWithFormat:@"%.0fx%.0f",image.size.width,image.size.height]:@"nil",blank]);
-            if(blank){image=nil;stagingBlank=YES;st[@"S"]=@"B";}
-            else{fromStaging=(image!=nil);st[@"S"]=image?@"✓":@"✗";}
-        }
-        // 2) Đã vào store: JPEG chuẩn hóa qua dataForID, giải mã bằng UIImage.
-        NSData *data=nil;
-        if(!image && !stagingBlank){
-            data=[VCStore dataForID:identifier];
-            L(data.length?[NSString stringWithFormat:@"DATA dataForID %lu KB",(unsigned long)(data.length/1024)]:@"DATA dataForID = nil (không tạo được JPEG chuẩn hóa)");
-            st[@"D"]=data.length?@"✓":@"✗";
-            if(data.length){
-                image=VCScaledImage([UIImage imageWithData:data],limit);
-                L([NSString stringWithFormat:@"UI giải mã+thu nhỏ: %@",image?[NSString stringWithFormat:@"%.0fx%.0f",image.size.width,image.size.height]:@"nil"]);
-                st[@"U"]=image?@"✓":@"✗";
-            }
-            NSString *note=[VCStore decodeNoteForID:identifier];
-            st[@"N"]=note?:@"";L([NSString stringWithFormat:@"NORM %@",note?:@"(không có ghi chú)"]);
-        }
-        // 3) Dự phòng: ImageIO từ dữ liệu JPEG.
-        if(!image && data.length){
-            CGImageRef cg=VCThumbnailFromData(data,limit);
+        // Fast path for every cell: ImageIO reads the URL and downsamples
+        // directly to cell size. Never normalize every visible image merely
+        // because the collection view requests its thumbnail.
+        NSURL *input=stored ?: (fallback?[NSURL fileURLWithPath:fallback]:nil);
+        if(input){
+            CGImageRef cg=VCThumbnailFromURL(input,limit);
             if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
-            st[@"I"]=image?@"✓":@"✗";L([NSString stringWithFormat:@"IIO từ data: %@",image?@"ok":@"nil"]);
+            BOOL blank=image && VCImageLooksBlack(image.CGImage);
+            L([NSString stringWithFormat:@"IIO URL %@ blank=%d",image?@"ok":@"nil",blank]);
+            st[@"I"]=image&&!blank?@"✓":@"✗";
+            if(blank){image=nil;stagingBlank=!stored;}
+            fromStaging=!stored && image!=nil;
+            st[@"S"]=fromStaging?@"✓":(stagingBlank?@"B":@"-");
         }
-        // 4) Dự phòng cuối: ImageIO đọc thẳng file trong store.
+        // Commit may have renamed the staging path while this operation ran.
+        if(!image && !stored){
+            stored=[VCStore imageURLForID:identifier];
+            if(stored)stagingBlank=NO;
+        }
+        // Keep the hard-won normalizer/black-image fallback, but only for
+        // an actual failed/blank thumbnail that is already in the store.
+        NSData *data=nil;
+        if(!image && stored && !stagingBlank){
+            data=[VCStore dataForID:identifier];
+            st[@"D"]=data.length?@"✓":@"✗";
+            NSString *note=[VCStore decodeNoteForID:identifier];
+            st[@"N"]=note?:@"";L([NSString stringWithFormat:@"fallback NORM %@",note?:@"-"]);
+            if(data.length){
+                CGImageRef cg=VCThumbnailFromData(data,limit);
+                if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
+                if(!image || VCImageLooksBlack(image.CGImage)){
+                    UIImage *fallbackImage=VCScaledImage([UIImage imageWithData:data],limit);
+                    if(fallbackImage)image=fallbackImage;
+                    st[@"U"]=fallbackImage?@"✓":@"✗";
+                }
+            }
+        }
         if(!image && stored && !stagingBlank){
             CGImageRef cg=VCThumbnailFromURL(stored,limit);
             if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
-            st[@"F"]=image?@"✓":@"✗";L([NSString stringWithFormat:@"IIO từ file store: %@",image?@"ok":@"nil"]);
+            st[@"F"]=image?@"✓":@"✗";
         }
         BOOL finalBlank=image && VCImageLooksBlack(image.CGImage);
         st[@"B"]=image?(finalBlank?@"1":@"0"):@"-";
         st[@"ms"]=[NSString stringWithFormat:@"%.0f",(NSProcessInfo.processInfo.systemUptime-t0)*1000];
         L([NSString stringWithFormat:@"KẾT QUẢ: %@ blank=%@",image?@"có ảnh":(stagingBlank?@"bỏ (staging trống)":@"KHÔNG có ảnh"),st[@"B"]]);
-        // Thumbnail dựng từ file tạm chỉ hiển thị tạm, không cache.
-        if(image && !fromStaging)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
+        // A nonblank, correctly oriented staged thumbnail belongs to the
+        // same immutable UUID after commit; keep it under the existing budget.
+        if(image && !finalBlank)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
         NSDictionary *status=[st copy];NSArray<NSString *> *log=[lines copy];
         dispatch_async(dispatch_get_main_queue(),^{
             if(generation==self.renderGeneration)[self.pendingThumbs removeObjectForKey:key];
             NSString *current=self.showingImportGrid?self.importItems[@(index)][@"id"]:(index<self.displayedIDs.count?self.displayedIDs[index]:nil);
             NSString *event=nil;
             if(stagingBlank)event=@"bỏ thumbnail tạm (ảnh trống)";
-            else if(fromStaging && (generation!=self.renderGeneration || !self.showingImportGrid))event=@"bỏ thumbnail tạm (đã nhập xong)";
+            else if(fromStaging && generation!=self.renderGeneration && ![current isEqualToString:identifier])event=@"bỏ thumbnail tạm (ô đã đổi)";
             else if(![current isEqualToString:identifier])event=@"ô đã đổi sang ảnh khác";
             if(!event || !self.thumbStatus[identifier])self.thumbStatus[identifier]=status;
             if(event){[self appendThumbLog:identifier lines:log event:event];[self refreshDebugOverlays];return;}
@@ -793,7 +800,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.importItems=[NSMutableDictionary dictionary];self.importFailures=[NSMutableSet set];
     [self.thumbs reloadData];[self layoutImageGrid];self.thumbs.contentOffset=CGPointZero;
     self.status.text=[NSString stringWithFormat:@"Đang nhận 0/%lu ảnh từ thư viện…",(unsigned long)session.total];
-    [session record:[NSString stringWithFormat:@"picker returned %lu items; file requests <= 6; memory fallbacks <= 2; display decoders <= 2; JPEG prefetch <= 2",(unsigned long)session.total]];
+    [session record:[NSString stringWithFormat:@"picker returned %lu items; file requests <= 6; memory fallbacks <= 2; display decoders <= 2; first JPEG prioritized after commit",(unsigned long)session.total]];
 }
 - (void)publishImportItem:(NSDictionary *)entry index:(NSUInteger)index session:(VCImportSession *)session {
     if(self.importSession!=session || session.finished)return;
@@ -831,8 +838,9 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
             [self.importQueue addOperationWithBlock:^{@autoreleasepool {
                 @try {
                     NSDictionary *owned=VCLoadPickerImage(result,staging,session,index,fallbackGate);
-                    if(owned){@synchronized(slots){slots[index]=owned;}}
+                    // Source ownership/metadata are sufficient to publish and commit.
                     dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
+                    if(owned){@synchronized(slots){slots[index]=owned;}}
                 } @finally {dispatch_group_leave(group);}
             }}];
         }
@@ -845,11 +853,21 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                 (unsigned long)(saved?entries.count:0),(unsigned long)results.count]];
             [[NSFileManager defaultManager] removeItemAtPath:staging error:nil];
             NSArray *allIDs=saved?([VCStore state][@"images"] ?: @[]):@[];
-            NSArray *warmIDs=[allIDs subarrayWithRange:NSMakeRange(0,MIN((NSUInteger)2,allIDs.count))];
+            // First image only. The daemon and app use the same per-ID lock;
+            // whichever gets it first generates exactly one derivative.
+            NSString *first=allIDs.firstObject;
+            if(first && ![[VCStore imageURLForID:first].pathExtension isEqualToString:@"jpg"]){
+                NSBlockOperation *op=[NSBlockOperation blockOperationWithBlock:^{@autoreleasepool {
+                    NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
+                    BOOL ready=[VCStore dataForID:first].length>0;
+                    [session record:[NSString stringWithFormat:@"priority JPEG %.1f ms ready=%d",(NSProcessInfo.processInfo.systemUptime-begin)*1000,ready]];
+                }}];
+                op.qualityOfService=NSQualityOfServiceUserInitiated;
+                [self.prepareQueue addOperation:op];
+            }
             dispatch_async(dispatch_get_main_queue(),^{
                 session.finished=YES;self.busy=NO;if(saved)self.activeID=entries.firstObject[@"id"];
                 [session record:@"batch finished; controls enabled; final refresh scheduled"];
-                [self.imageCache removeAllObjects]; // xóa thumbnail tạm của lượt nhập, dựng lại từ store
                 [self refresh];
                 // Success is shown inline; avoid a modal alert interrupting six quick thumbnails.
                 if(!saved || entries.count!=results.count){
@@ -859,11 +877,6 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                         hint=@"Kiểm tra quyền Ảnh của VCAM trong Cài đặt, bảo đảm các ảnh cần nhập được cấp quyền. Mở Nhật ký nhập ảnh để xem chi tiết.";
                     [self message:[NSString stringWithFormat:@"Nhận %lu ảnh · Lưu %lu ảnh. %@",(unsigned long)results.count,(unsigned long)(saved?entries.count:0),hint]];
                 }
-                for(NSString *identifier in warmIDs)[self.prepareQueue addOperationWithBlock:^{@autoreleasepool {
-                    NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
-                    BOOL ready=[VCStore dataForID:identifier].length>0;
-                    [session record:[NSString stringWithFormat:@"JPEG prepare %.1f ms ready=%d",(NSProcessInfo.processInfo.systemUptime-begin)*1000,ready]];
-                }}];
             });
         });
     });

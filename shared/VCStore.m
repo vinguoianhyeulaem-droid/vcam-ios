@@ -7,6 +7,11 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+@interface VCStore ()
++ (NSString *)previewTokenForID:(NSString *)identifier;
++ (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken;
+@end
+
 @implementation VCStore
 
 + (NSString *)directory {
@@ -75,6 +80,16 @@
         close(fd);
         return -1;
     }
+    return fd;
+}
+
+// A cross-process gate prevents separate JPEG misses from decoding large
+// images concurrently. Cached JPEG reads do not use this gate.
++ (int)normalizationLock {
+    NSString *path = [[self directory] stringByAppendingPathComponent:@".jpeg-normalize.lock"];
+    int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX) != 0) { close(fd); return -1; }
     return fd;
 }
 
@@ -205,6 +220,11 @@
 }
 
 + (NSData *)dataForID:(NSString *)identifier {
+    return [self dataForID:identifier token:NULL];
+}
+
++ (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken {
+    if (outToken) *outToken = nil;
     if (![self validID:identifier]) return nil;
     int fd = [self imageLock:identifier];
     if (fd < 0) return nil;
@@ -214,6 +234,10 @@
         result = [NSData dataWithContentsOfFile:jpegPath options:NSDataReadingMappedIfSafe error:nil];
         if (!result.length) {
             NSURL *source = [NSURL fileURLWithPath:[self imagePath:identifier suffix:@".source"]];
+            if (![[NSFileManager defaultManager] fileExistsAtPath:source.path]) return nil;
+            int normalizeFD = [self normalizationLock];
+            if (normalizeFD < 0) return nil;
+            @try {
             // Ghi lại cách chuẩn hóa ảnh (định dạng, kích thước, từng bước giải mã, thời gian) để hiển thị log trên ô ảnh.
             NSString *note = nil;
             CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
@@ -230,10 +254,13 @@
                 written ? @"" : @" | GHI FILE LOI",
                 result.length ? @"" : @" | KHONG TAO DUOC JPEG"];
             [line writeToFile:[self imagePath:identifier suffix:@".note"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            } @finally { flock(normalizeFD, LOCK_UN); close(normalizeFD); }
         }
         if (result.length > 8 * 1024 * 1024) {
             result = nil;
         }
+        // Capture the file identity under the same image lock as its bytes.
+        if (outToken && result.length) *outToken = [self previewTokenForID:identifier];
     } @finally {
         flock(fd, LOCK_UN);
         close(fd);
@@ -286,7 +313,8 @@
         (long long)st.st_size, (long long)st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec];
 }
 
-+ (NSDictionary *)previewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken {
+// Short snapshot only. Never hold state.lock while normalizing a preview.
++ (NSDictionary *)previewSelectionForBundle:(NSString *)bundle {
     int fd = [self lock];
     if (fd < 0) return @{@"available": @NO, @"error": @"store-lock"};
     @try {
@@ -299,20 +327,34 @@
         NSString *identifier = ids[index];
         NSString *token = [self previewTokenForID:identifier];
         if (!token.length) return @{@"available": @NO, @"error": @"image-missing"};
-        if ([knownToken isEqualToString:token]) return @{@"available": @YES, @"unchanged": @YES, @"token": token};
+        return @{@"available": @YES, @"id": identifier, @"token": token, @"index": @(index), @"count": @(ids.count)};
+    } @finally { flock(fd, LOCK_UN); close(fd); }
+}
 
-        // Same cursor calculation as nextForBundle, but no state/cursor write.
-        NSData *data = [self dataForID:identifier];
-        if (!data.length || data.length > 8 * 1024 * 1024)
-            return @{@"available": @NO, @"error": @"image-missing"};
-        // dataForID may have created the lazy JPEG; identify the final file.
-        token = [self previewTokenForID:identifier];
-        if (!token.length) return @{@"available": @NO, @"error": @"image-missing"};
-        return @{@"available": @YES, @"token": token, @"jpeg": data, @"index": @(index), @"count": @(ids.count)};
-    } @finally {
-        flock(fd, LOCK_UN);
-        close(fd);
++ (NSDictionary *)previewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken {
+    // Revalidate after the unlocked read. Edits or replacement during JPEG
+    // preparation must not pair old bytes with a newer token.
+    for (NSUInteger attempt = 0; attempt < 2; attempt++) {
+        @autoreleasepool {
+            NSDictionary *selection = [self previewSelectionForBundle:bundle];
+            if (![selection[@"available"] boolValue]) return selection;
+            NSString *identifier = selection[@"id"], *token = selection[@"token"];
+            if ([knownToken isEqualToString:token]) return @{@"available": @YES, @"unchanged": @YES, @"token": token};
+            NSString *loadedToken = nil;
+            NSData *data = [self dataForID:identifier token:&loadedToken];
+            NSDictionary *latest = [self previewSelectionForBundle:bundle];
+            if (![latest[@"available"] boolValue]) return latest;
+            if (![identifier isEqualToString:latest[@"id"]] || ![loadedToken isEqualToString:latest[@"token"]]) {
+                if (!data.length && [identifier isEqualToString:latest[@"id"]] && [token isEqualToString:latest[@"token"]])
+                    return @{@"available": @NO, @"error": @"image-missing"};
+                continue;
+            }
+            if (!data.length || data.length > 8 * 1024 * 1024)
+                return @{@"available": @NO, @"error": @"image-missing"};
+            return @{@"available": @YES, @"token": loadedToken, @"jpeg": data, @"index": latest[@"index"], @"count": latest[@"count"]};
+        }
     }
+    return @{@"available": @NO, @"retry": @YES, @"error": @"selection-changed"};
 }
 
 + (NSDictionary *)nextForBundle:(NSString *)bundle {

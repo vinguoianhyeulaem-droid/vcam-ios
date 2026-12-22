@@ -23,6 +23,7 @@ static NSMutableDictionary *VCVideoOrigMap;
 static dispatch_queue_t VCVideoCacheQueue;
 
 static CVPixelBufferRef VCCachedVideoPixel = NULL;
+static CMVideoFormatDescriptionRef VCCachedVideoDescription = NULL;
 static size_t VCCachedVideoW = 0;
 static size_t VCCachedVideoH = 0;
 static OSType VCCachedVideoFmt = 0;
@@ -34,6 +35,9 @@ static size_t VCPreviewDesiredW, VCPreviewDesiredH;
 static OSType VCPreviewDesiredFmt;
 static uint64_t VCPreviewGeneration;
 static BOOL VCPreviewRefreshQueued;
+static BOOL VCPreviewWasAvailable;
+static const NSTimeInterval VCPreviewActivePoll = 0.20;
+static const NSTimeInterval VCPreviewIdlePoll = 1.0;
 static NSTimeInterval VCPreviewLastFrame, VCPreviewNextPoll;
 static int VCPreviewNotifyToken;
 
@@ -461,7 +465,18 @@ static void VCQueuePreviewRefreshLocked(NSTimeInterval now);
 
 static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt) {
     @autoreleasepool {
+        NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
         NSDictionary *reply = VCPreviewReply(VCCachedVideoToken);
+        NSTimeInterval received = NSProcessInfo.processInfo.systemUptime;
+        if ([reply[@"retry"] boolValue]) {
+            // A new selection raced with a previous decode. Preserve the old
+            // frame and issue another asynchronous request, not a black flash.
+            os_unfair_lock_lock(&VCPreviewLock);
+            VCPreviewRefreshQueued = NO;
+            if (VCPreviewNextPoll != 0) VCPreviewNextPoll = received + 0.05;
+            os_unfair_lock_unlock(&VCPreviewLock);
+            return;
+        }
         BOOL available = [reply[@"available"] boolValue];
         NSString *token = reply[@"token"];
         NSData *jpeg = reply[@"jpeg"];
@@ -484,21 +499,33 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
 
         // Snapshot whether the current pixel buffer already represents this exact image and format.
         os_unfair_lock_lock(&VCPreviewLock);
-        BOOL matches = VCCachedVideoPixel && VCCachedVideoW == w && VCCachedVideoH == h && VCCachedVideoFmt == fmt;
+        BOOL matches = VCCachedVideoPixel && VCCachedVideoDescription && VCCachedVideoW == w && VCCachedVideoH == h && VCCachedVideoFmt == fmt;
         BOOL superseded = generation != VCPreviewGeneration;
         os_unfair_lock_unlock(&VCPreviewLock);
 
         BOOL render = !superseded && available && (!matches || ![VCRenderedVideoToken isEqualToString:VCCachedVideoToken]);
         CVPixelBufferRef replacement = render ? VCCreateScaledPixelBuffer(VCCachedVideoJPEG, w, h, fmt) : NULL;
+        CMVideoFormatDescriptionRef replacementDesc = NULL;
+        if (replacement && CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, replacement, &replacementDesc) != noErr) {
+            if (replacementDesc) CFRelease(replacementDesc);
+            replacementDesc = NULL;
+            CVPixelBufferRelease(replacement);
+            replacement = NULL;
+        }
         CVPixelBufferRef old = NULL;
+        CMVideoFormatDescriptionRef oldDesc = NULL;
         BOOL applied = NO;
 
         os_unfair_lock_lock(&VCPreviewLock);
         if (generation == VCPreviewGeneration) {
+            VCPreviewWasAvailable = available;
             if (!available || render) {
                 old = VCCachedVideoPixel;
+                oldDesc = VCCachedVideoDescription;
                 VCCachedVideoPixel = replacement;
+                VCCachedVideoDescription = replacementDesc;
                 replacement = NULL;
+                replacementDesc = NULL;
                 VCCachedVideoW = VCCachedVideoPixel ? w : 0;
                 VCCachedVideoH = VCCachedVideoPixel ? h : 0;
                 VCCachedVideoFmt = VCCachedVideoPixel ? fmt : 0;
@@ -508,14 +535,23 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
         }
         VCPreviewRefreshQueued = NO;
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        if (generation != VCPreviewGeneration && VCPreviewDesiredW && now - VCPreviewLastFrame < 1.5)
+        // Poll after completion, not after request start, so slow requests
+        // never create a busy loop. A foreground event or change during the
+        // request leaves the deadline at zero and is picked up immediately.
+        if (VCPreviewNextPoll != 0)
+            VCPreviewNextPoll = now + (VCPreviewWasAvailable ? VCPreviewActivePoll : VCPreviewIdlePoll);
+        if ((generation != VCPreviewGeneration || VCPreviewNextPoll == 0) &&
+            VCPreviewDesiredW && now - VCPreviewLastFrame < 1.5)
             VCQueuePreviewRefreshLocked(now);
         os_unfair_lock_unlock(&VCPreviewLock);
 
         // A frame that retained the old buffer is still valid until that frame releases it.
         if (old) CVPixelBufferRelease(old);
+        if (oldDesc) CFRelease(oldDesc);
         if (replacement) CVPixelBufferRelease(replacement);
-        if (applied) NSLog(@"[VCAM_IOS] preview refreshed %@ %zux%zu", bundle, w, h);
+        if (replacementDesc) CFRelease(replacementDesc);
+        if (applied) NSLog(@"[VCAM_IOS] preview refreshed %@ %zux%zu ipc=%.1fms render=%.1fms total=%.1fms",
+            bundle, w, h, (received-started)*1000, (now-received)*1000, (now-started)*1000);
     }
 }
 
@@ -523,7 +559,7 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
 static void VCQueuePreviewRefreshLocked(NSTimeInterval now) {
     if (VCPreviewRefreshQueued || !VCPreviewDesiredW || !VCPreviewDesiredH) return;
     VCPreviewRefreshQueued = YES;
-    VCPreviewNextPoll = now + 1.0; // fallback if notification is missed
+    VCPreviewNextPoll = now + (VCPreviewWasAvailable ? VCPreviewActivePoll : VCPreviewIdlePoll);
     uint64_t generation = VCPreviewGeneration;
     size_t w = VCPreviewDesiredW, h = VCPreviewDesiredH;
     OSType fmt = VCPreviewDesiredFmt;
@@ -533,7 +569,9 @@ static void VCQueuePreviewRefreshLocked(NSTimeInterval now) {
 static void VCMarkPreviewDirty(BOOL foreground) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     os_unfair_lock_lock(&VCPreviewLock);
-    VCPreviewGeneration++;
+    // A foreground event alone doesn't invalidate a valid image already
+    // being rendered. An actual change notification still invalidates it.
+    if (!foreground) VCPreviewGeneration++;
     VCPreviewNextPoll = 0;
     // Do not fetch images in every injected app. Only refresh where a camera
     // has already requested preview frames. Foreground can prewarm a prior stream.
@@ -542,8 +580,9 @@ static void VCMarkPreviewDirty(BOOL foreground) {
     os_unfair_lock_unlock(&VCPreviewLock);
 }
 
-static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt) {
-    if (!w || !h || w > 4096 || h > 4096) return NULL;
+static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description) {
+    if (description) *description = NULL;
+    if (!w || !h || w > 4096 || h > 4096 || !description) return NULL;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     CVPixelBufferRef outBuf = NULL;
 
@@ -560,8 +599,10 @@ static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt
     }
     VCPreviewLastFrame = now;
     if (now >= VCPreviewNextPoll) VCQueuePreviewRefreshLocked(now);
-    if (VCCachedVideoPixel && VCCachedVideoW == w && VCCachedVideoH == h && VCCachedVideoFmt == fmt)
+    if (VCCachedVideoPixel && VCCachedVideoDescription && VCCachedVideoW == w && VCCachedVideoH == h && VCCachedVideoFmt == fmt) {
         outBuf = (CVPixelBufferRef)CFRetain(VCCachedVideoPixel);
+        *description = (CMVideoFormatDescriptionRef)CFRetain(VCCachedVideoDescription);
+    }
     os_unfair_lock_unlock(&VCPreviewLock);
     return outBuf;
 }
@@ -584,15 +625,15 @@ static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, 
     size_t h = CVPixelBufferGetHeight(imgBuf);
     OSType fmt = CVPixelBufferGetPixelFormatType(imgBuf);
 
-    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt);
+    CMVideoFormatDescriptionRef videoDesc = NULL;
+    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc);
     if (!repBuf) {
         ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, sampleBuffer, connection);
         return;
     }
 
-    CMVideoFormatDescriptionRef videoDesc = NULL;
     CMSampleBufferRef repSample = NULL;
-    if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, repBuf, &videoDesc) == noErr) {
+    if (videoDesc) {
         CMSampleTimingInfo timing = {kCMTimeInvalid, kCMTimeInvalid, kCMTimeInvalid};
         if (CMSampleBufferGetNumSamples(sampleBuffer) > 0) {
             CMSampleBufferGetSampleTimingInfo(sampleBuffer, 0, &timing);
@@ -644,7 +685,8 @@ __attribute__((constructor)) static void VCInitialize(void) {
         active = [NSMutableDictionary dictionary];
         VCPhotoOrigMap = [NSMutableDictionary dictionary];
         VCVideoOrigMap = [NSMutableDictionary dictionary];
-        VCVideoCacheQueue = dispatch_queue_create("com.example.vcamios.videocache", DISPATCH_QUEUE_SERIAL);
+        VCVideoCacheQueue = dispatch_queue_create("com.example.vcamios.videocache",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
 
         center = VCCreateMessagingCenter(@"com.example.vcamios.ipc");
         if (!center) {
@@ -693,6 +735,6 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        NSLog(@"[VCAM_IOS] v0.2.9 photo + live preview hooks installed %@", bundle);
+        NSLog(@"[VCAM_IOS] v0.2.11 photo + live preview hooks installed %@", bundle);
     }
 }
