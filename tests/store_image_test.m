@@ -45,6 +45,7 @@ int main(void) {
         NSDictionary *first=Stage(large),*second=Stage(large);
         NSArray *ordered=@[second,first]; // deliberately not completion/staging order
         Check([VCTestStore commitImportedFiles:ordered append:NO],@"replace import");
+        Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:second[@"id"]],@"initial highlight");
         NSArray *ids=[VCTestStore state][@"images"];
         Check([ids isEqualToArray:@[second[@"id"],first[@"id"]]],@"picker order");
         Check(Exists(first[@"id"],@".source") && !Exists(first[@"id"],@".jpg"),@"commit does not encode JPEG");
@@ -80,16 +81,25 @@ int main(void) {
         NSDictionary *appended=[VCTestStore state];
         Check([appended[@"images"] isEqualToArray:[ids arrayByAddingObject:third[@"id"]]],@"append preserves old positions");
         Check([appended[@"start"] isEqual:@1] && [appended[@"cursors"][@"test.target"] isEqual:@0],@"append preserves start and cursor");
+        Check([[VCTestStore selectedImageInState:appended] isEqual:ids[0]],@"legacy cursor zero overrides start");
         Check([[VCTestStore previewForBundle:@"test.target" knownToken:oldPreview[@"token"]][@"unchanged"] boolValue],@"first preview survives append");
         CGImageRef retainedThumb=VCCreateThumbnail([VCTestStore imageURLForID:ids[0]],320);
         Check(retainedThumb && !VCImageLooksBlack(retainedThumb),@"first thumbnail still decodes after append");
         if(retainedThumb)CGImageRelease(retainedThumb);
         Check(!Exists(third[@"id"],@".jpg") && [VCTestStore selectImageForTargets:third[@"id"]],@"select cold third image");
         Check(Exists(third[@"id"],@".jpg") && [[VCTestStore state][@"cursors"] count]==0,@"third ready and old cursor cleared");
+        Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:third[@"id"]],@"manual selection highlights third");
         NSDictionary *manual=[VCTestStore previewForBundle:@"test.target" knownToken:oldPreview[@"token"]];
         Check([manual[@"index"] isEqual:@2] && [manual[@"jpeg"] length] && ![manual[@"token"] isEqual:oldPreview[@"token"]],@"target receives third preview");
         Check(![VCTestStore selectImageForTargets:NSUUID.UUID.UUIDString],@"missing selection rejected");
         Check([[VCTestStore nextForBundle:@"test.target"][@"index"] isEqual:@2],@"capture still uses third image");
+        Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:ids[0]],@"return to VCAM highlights first after wrap");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"targets"]=@[@"test.target",@"test.second"];}],@"two targets");
+        Check([[VCTestStore nextForBundle:@"test.second"][@"index"] isEqual:@2],@"second target starts independently");
+        Check([[VCTestStore nextForBundle:@"test.second"][@"index"] isEqual:@0],@"second target advances again");
+        for(NSUInteger i=0;i<2;i++)
+            Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:ids[1]],@"foreground reads follow last target without consuming");
+        Check([[VCTestStore previewForBundle:@"test.target" knownToken:nil][@"index"] isEqual:@0],@"highlight does not change first target");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"enabled"]=@YES;s[@"targets"]=@[@"test.target"];s[@"start"]=@1;s[@"cursors"]=@{};}],@"enable and target");
         NSDictionary *next=[VCTestStore nextForBundle:@"test.target"];
         Check([next[@"index"] unsignedIntegerValue]==1 && [next[@"count"] unsignedIntegerValue]==3 && [next[@"jpeg"] length]>0,@"start/next contract");
@@ -97,6 +107,7 @@ int main(void) {
         for (NSUInteger attempt=0;attempt<2;attempt++) {
             NSDictionary *repeat=[VCTestStore nextForBundle:@"test.target"];
             Check([repeat[@"index"] isEqual:@2] && [repeat[@"jpeg"] length]>0,@"paused capture repeats current image");
+            Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:third[@"id"]],@"paused highlight stays put");
         }
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@YES;}],@"resume automatic advance");
         Check([[VCTestStore nextForBundle:@"test.target"][@"index"] isEqual:@2],@"resume from held image");
@@ -112,6 +123,7 @@ int main(void) {
         Check([[VCTestStore frameSavedForBundle:@"test.target" token:frameToken][@"error"] isEqual:@"stale-frame"],@"ignore duplicate save");
         NSDictionary *following=[VCTestStore previewForBundle:@"test.target" knownToken:frameToken];
         Check([following[@"index"] isEqual:@2] && [following[@"jpeg"] length],@"next preview after snapshot");
+        Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:third[@"id"]],@"saved video frame updates highlight exactly once");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@NO;}],@"pause video advance");
         Check([[VCTestStore frameSavedForBundle:@"test.target" token:following[@"token"]][@"advanced"] isEqual:@NO],@"hold saved frame");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@YES;}],@"resume video advance");
@@ -138,6 +150,7 @@ int main(void) {
         Check(!Exists(first[@"id"],@".jpg") && !Exists(second[@"id"],@".source") && !Exists(third[@"id"],@".source"),@"delete old originals and derivatives");
         Check([VCTestStore dataForID:@"../state"]==nil,@"invalid identifier rejected");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"images"]=@[];}],@"clear selection");
+        Check(![VCTestStore selectedImageInState:[VCTestStore state]],@"no highlight on empty grid");
         Check(!Exists(legacy,@".jpg"),@"clear removes legacy JPEG");
         NSString *a=NSUUID.UUID.UUIDString,*b=NSUUID.UUID.UUIDString;
         Check([VCTestStore saveImage:edited identifier:a] && [VCTestStore saveImage:edited identifier:b],@"mode fixtures");

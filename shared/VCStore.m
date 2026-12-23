@@ -42,6 +42,24 @@
     return s;
 }
 
++ (NSString *)selectedImageInState:(NSDictionary *)state {
+    NSArray *images = state[@"images"];
+    if (!images.count) return nil;
+    NSArray *targets = state[@"targets"];
+    NSDictionary *cursors = state[@"cursors"];
+    NSString *bundle = state[@"lastAdvancedBundle"];
+    NSNumber *saved = bundle && [targets containsObject:bundle] ? cursors[bundle] : nil;
+    // Older installations have cursor values but no lastAdvancedBundle.
+    if (!saved) {
+        for (NSString *target in targets) {
+            saved = cursors[target];
+            if (saved) break;
+        }
+    }
+    return images[VCSequenceIndex(images.count, saved != nil, saved.unsignedIntegerValue,
+                                  [state[@"start"] unsignedIntegerValue])];
+}
+
 + (int)lock {
     NSString *path = [[self directory] stringByAppendingPathComponent:@"state.lock"];
     int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
@@ -130,6 +148,7 @@
         NSMutableDictionary *s = [self read];
         NSArray *before = [s[@"images"] copy] ?: @[];
         block(s);
+        if (![s[@"cursors"] count]) [s removeObjectForKey:@"lastAdvancedBundle"];
         ok = [s writeToFile:[self path] atomically:YES];
         // Only delete IDs removed by this transaction; never delete another import's files.
         if (ok) {
@@ -190,6 +209,7 @@
         }
         s[@"images"] = list;
         if (!append || !before.count) {
+            [s removeObjectForKey:@"lastAdvancedBundle"];
             s[@"start"] = @0;
             s[@"cursors"] = @{};
         }
@@ -413,6 +433,7 @@
                 if (advance) {
                     cursors[bundle] = @(VCSequenceNext(ids.count, index));
                     s[@"cursors"] = cursors;
+                    s[@"lastAdvancedBundle"] = bundle;
                 }
                 if (!advance || [s writeToFile:[self path] atomically:YES]) {
                     cursorChanged = advance;

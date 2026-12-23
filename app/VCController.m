@@ -2,6 +2,7 @@
 #import "VCCropController.h"
 #import "VCGridGeometry.h"
 #import "../shared/VCStore.h"
+#import "../shared/VCPreviewSignal.h"
 #import "../shared/VCImageIO.h"
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -439,6 +440,9 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 @property(nonatomic,assign) BOOL showingImportGrid;
 @property(nonatomic,strong) UILabel *status;
 @property(nonatomic,copy) NSString *activeID;
+@property(nonatomic,weak) UIScrollView *gridScroll;
+@property(nonatomic,assign) int previewNotifyToken;
+@property(nonatomic,assign) BOOL observingPreview;
 @property(nonatomic,assign) BOOL busy;
 @property(nonatomic,assign) BOOL append;
 @property(nonatomic,strong) dispatch_queue_t worker; // small state transactions and edits
@@ -511,12 +515,31 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         [self row:@"Tự chuyển ảnh sau khi chụp" control:self.advanceAfterCapture],self.target,self.status,self.thumbs]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];[scroll addSubview:stack];
+    self.gridScroll=scroll;
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
         [scroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],[scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],[stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:16],
         [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-16],[stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16],
         [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16],[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]]];
+    // Returning from another app doesn't necessarily call viewWillAppear.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resumeSelection:)
+        name:UIApplicationDidBecomeActiveNotification object:nil];
+    __weak typeof(self) weakController=self;
+    self.observingPreview=notify_register_dispatch(VC_PREVIEW_CHANGED_NOTIFICATION,
+        &_previewNotifyToken,dispatch_get_main_queue(),^(int token){
+            VCController *controller=weakController;
+            if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
+               controller.viewIfLoaded.window && !controller.busy && !controller.movingImage)
+                [controller refresh];
+        })==NOTIFY_STATUS_OK;
     [self refresh];
+}
+- (void)dealloc {
+    if(_observingPreview)notify_cancel(_previewNotifyToken);
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)resumeSelection:(NSNotification *)notification {
+    if(!self.busy && !self.movingImage)[self refresh];
 }
 - (void)viewWillAppear:(BOOL)animated {[super viewWillAppear:animated];if(!self.busy)[self refresh];}
 - (void)message:(NSString *)text {
@@ -832,12 +855,22 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.enabled.on=[state[@"enabled"] boolValue];self.multiple.on=[state[@"multiple"] boolValue];
     self.advanceAfterCapture.on=state[@"advanceAfterCapture"] ? [state[@"advanceAfterCapture"] boolValue] : YES;
     [self.target setTitle:[NSString stringWithFormat:@"Chọn app target · %lu app",(unsigned long)[state[@"targets"] count]] forState:UIControlStateNormal];
-    if(!self.activeID || ![ids containsObject:self.activeID])self.activeID=ids.firstObject;
+    NSString *selected=[VCStore selectedImageInState:state];
+    BOOL changed=selected && ![selected isEqualToString:self.activeID];
+    self.activeID=selected;
     [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];[self.thumbFailures removeAllObjects];++self.renderGeneration;
     self.displayedIDs=[ids copy];
     [self updateBusyUI];
-    self.status.text=ids.count?@"Chạm để mở menu. Giữ rồi kéo để đổi vị trí.":@"Chọn ảnh để bắt đầu";
+    self.status.text=selected?[NSString stringWithFormat:@"Đang chọn ảnh %lu/%lu · Chạm để mở menu",
+        (unsigned long)[ids indexOfObject:selected]+1,(unsigned long)ids.count]:@"Chọn ảnh để bắt đầu";
     [self.thumbs reloadData];[self layoutImageGrid];
+    if(changed && self.multiple.on){
+        [self.view layoutIfNeeded];
+        [self.thumbs layoutIfNeeded];
+        NSIndexPath *path=[NSIndexPath indexPathForItem:[ids indexOfObject:selected] inSection:0];
+        UICollectionViewLayoutAttributes *attributes=[self.thumbs layoutAttributesForItemAtIndexPath:path];
+        if(attributes)[self.gridScroll scrollRectToVisible:[self.thumbs convertRect:attributes.frame toView:self.gridScroll] animated:NO];
+    }
     [self.importSession record:[NSString stringWithFormat:@"renderState gen=%lu ids=%lu multiple=%d",(unsigned long)self.renderGeneration,(unsigned long)ids.count,self.multiple.on]];
     // Chủ động yêu cầu thumbnail cho các ô nhìn thấy, không phụ thuộc vào lúc UIKit gọi cellForItem.
     NSUInteger prefetch=MIN(ids.count,self.multiple.on?(NSUInteger)9:(NSUInteger)1);

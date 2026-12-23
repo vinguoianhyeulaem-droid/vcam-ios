@@ -3,6 +3,8 @@
 
 @interface VCStore : NSObject
 + (NSDictionary *)state;
+// Read-only: the next image for the most recently advanced target.
++ (NSString *)selectedImageInState:(NSDictionary *)state;
 + (BOOL)setMultiple:(BOOL)multiple currentIdentifier:(NSString *)identifier;
 + (BOOL)update:(void (^)(NSMutableDictionary *state))block;
 + (NSString *)directory;
