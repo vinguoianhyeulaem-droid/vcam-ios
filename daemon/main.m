@@ -15,6 +15,9 @@
     if ([name isEqualToString:@"next"]) {
         return [VCStore nextForBundle:bundle];
     }
+    if ([name isEqualToString:@"frameSaved"]) {
+        return [VCStore frameSavedForBundle:bundle token:info[@"token"]];
+    }
     if ([name isEqualToString:@"preview"]) {
         NSString *knownToken = info[@"token"];
         if (![knownToken isKindOfClass:NSString.class] || knownToken.length > 512) knownToken = nil;
@@ -43,6 +46,7 @@ int main(int argc, char **argv) {
         rocketbootstrap_distributedmessagingcenter_apply(center);
         [center registerForMessageName:@"status" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"next" target:server selector:@selector(message:userInfo:)];
+        [center registerForMessageName:@"frameSaved" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"preview" target:server selector:@selector(message:userInfo:)];
         [center runServerOnCurrentThread];
         NSLog(@"[VCAM_IOS] daemon ready");

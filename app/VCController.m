@@ -565,7 +565,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 }
 - (BOOL)importing {return self.importSession && !self.importSession.finished;}
 - (BOOL)hasAddTile {return !self.showingImportGrid;}
-- (NSUInteger)gridCount {return self.showingImportGrid?self.importSession.total:self.displayedIDs.count+[self hasAddTile];}
+- (NSUInteger)gridCount {return self.displayedIDs.count+(self.showingImportGrid?self.importSession.total:[self hasAddTile]);}
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];[self layoutImageGrid];
 }
@@ -596,11 +596,11 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 }
 - (UICollectionViewCell *)collectionView:(UICollectionView *)view cellForItemAtIndexPath:(NSIndexPath *)path {
     VCImageCell *cell=[view dequeueReusableCellWithReuseIdentifier:@"image" forIndexPath:path];
-    NSUInteger index=path.item;BOOL importing=self.showingImportGrid;
-    BOOL addTile=!importing && index==self.displayedIDs.count;
+    NSUInteger index=path.item;BOOL importing=self.showingImportGrid && index>=self.displayedIDs.count;
+    BOOL addTile=[self hasAddTile] && index==self.displayedIDs.count;
     cell.addLabel.hidden=!addTile;
     NSUInteger imageCount=self.displayedIDs.count;
-    cell.deleteButton.hidden=addTile || importing || index>=imageCount;
+    cell.deleteButton.hidden=addTile || self.showingImportGrid || index>=imageCount;
     cell.onDeleteTap=nil;
     if(addTile){
         cell.identifier=nil;
@@ -631,6 +631,17 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     if(identifier && !cell.picture.image && !thumbFailed)[self requestThumbnail:identifier fallback:entry[@"path"] index:index];
     [self applyDebug:cell identifier:identifier];
     return cell;
+}
+- (void)collectionView:(UICollectionView *)view willDisplayCell:(UICollectionViewCell *)item forItemAtIndexPath:(NSIndexPath *)path {
+    // UIKit may prepare a cell before it is visible to cellForItemAtIndexPath:.
+    VCImageCell *cell=(VCImageCell *)item;
+    NSString *identifier=cell.identifier;
+    if(!identifier || cell.picture.image || path.item>=self.displayedIDs.count ||
+       ![identifier isEqualToString:self.displayedIDs[path.item]])return;
+    NSString *key=[self cacheKey:identifier limit:[self thumbLimit]];
+    cell.picture.image=[self.imageCache objectForKey:key];
+    if(!cell.picture.image && ![self.thumbFailures containsObject:key])
+        [self requestThumbnail:identifier fallback:nil index:path.item];
 }
 - (void)collectionView:(UICollectionView *)view didSelectItemAtIndexPath:(NSIndexPath *)path {
     if(self.busy || self.showingImportGrid || self.movingImage)return;
@@ -762,8 +773,9 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                 }
             }
         }
-        if(!image && stored && !stagingBlank){
-            CGImageRef cg=VCThumbnailFromURL(stored,limit);
+        if((!image || VCImageLooksBlack(image.CGImage)) && stored && !stagingBlank){
+            // Retry with the normalized renderer, not the same failed URL decoder.
+            CGImageRef cg=VCCreateThumbnail([VCStore imageURLForID:identifier],limit);
             if(cg){image=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
             st[@"F"]=image?@"✓":@"✗";
         }
@@ -776,18 +788,18 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         if(image && !finalBlank)[self.imageCache setObject:image forKey:key cost:(NSUInteger)(image.size.width*image.size.height*4)];
         NSDictionary *status=[st copy];NSArray<NSString *> *log=[lines copy];
         dispatch_async(dispatch_get_main_queue(),^{
-            if(generation==self.renderGeneration)[self.pendingThumbs removeObjectForKey:key];
-            NSString *current=self.showingImportGrid?self.importItems[@(index)][@"id"]:(index<self.displayedIDs.count?self.displayedIDs[index]:nil);
+            if(generation!=self.renderGeneration)return;
+            [self.pendingThumbs removeObjectForKey:key];
+            NSString *current=index<self.displayedIDs.count?self.displayedIDs[index]:self.importItems[@(index)][@"id"];
             NSString *event=nil;
             if(stagingBlank)event=@"bỏ thumbnail tạm (ảnh trống)";
-            else if(fromStaging && generation!=self.renderGeneration && ![current isEqualToString:identifier])event=@"bỏ thumbnail tạm (ô đã đổi)";
             else if(![current isEqualToString:identifier])event=@"ô đã đổi sang ảnh khác";
             if(!event || !self.thumbStatus[identifier])self.thumbStatus[identifier]=status;
             if(event){[self appendThumbLog:identifier lines:log event:event];[self refreshDebugOverlays];return;}
             NSIndexPath *path=[NSIndexPath indexPathForItem:index inSection:0];
             VCImageCell *cell=(VCImageCell *)[self.thumbs cellForItemAtIndexPath:path];
             if(image){
-                if([cell.identifier isEqualToString:identifier]){cell.picture.image=image;event=generation==self.renderGeneration?@"đã gán vào ô":@"đã gán vào ô (gen cũ)";}
+                if([cell.identifier isEqualToString:identifier]){cell.picture.image=image;event=@"đã gán vào ô";}
                 else if(!cell && !self.movingImage){[self.thumbs reloadItemsAtIndexPaths:@[path]];event=@"ô chưa hiện → reload";}
                 else event=@"ô đang hiện ảnh khác";
             } else {
@@ -866,7 +878,8 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (void)beginImportDisplay:(VCImportSession *)session {
     self.importSession=session;self.showingImportGrid=YES;self.busy=YES;++self.refreshGeneration;++self.renderGeneration;
     [self.displayQueue cancelAllOperations];[self.prepareQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];
-    self.displayedIDs=nil;[self updateBusyUI];
+    if(!self.append)self.displayedIDs=nil;
+    [self.thumbFailures removeAllObjects];[self updateBusyUI];
     self.importItems=[NSMutableDictionary dictionary];self.importFailures=[NSMutableSet set];
     [self.thumbs reloadData];[self layoutImageGrid];self.thumbs.contentOffset=CGPointZero;
     self.status.text=[NSString stringWithFormat:@"Đang nhận 0/%lu ảnh từ thư viện…",(unsigned long)session.total];
@@ -874,6 +887,8 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 }
 - (void)publishImportItem:(NSDictionary *)entry index:(NSUInteger)index session:(VCImportSession *)session {
     if(self.importSession!=session || session.finished)return;
+    // Only the UI uses absolute grid positions; picker slots remain batch-relative.
+    index+=self.displayedIDs.count;
     session.completed++;if(entry){session.ready++;self.importItems[@(index)]=entry;}
     else [self.importFailures addObject:@(index)];
     self.status.text=[NSString stringWithFormat:@"Đã nhận %lu/%lu ảnh · hoàn tất %lu yêu cầu",(unsigned long)session.ready,
@@ -925,7 +940,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
             NSArray *allIDs=saved?([VCStore state][@"images"] ?: @[]):@[];
             // First image only. The daemon and app use the same per-ID lock;
             // whichever gets it first generates exactly one derivative.
-            NSString *first=allIDs.firstObject;
+            NSString *first=append && allIDs.count>entries.count ? nil : allIDs.firstObject;
             if(first && ![[VCStore imageURLForID:first].pathExtension isEqualToString:@"jpg"]){
                 NSBlockOperation *op=[NSBlockOperation blockOperationWithBlock:^{@autoreleasepool {
                     NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
@@ -936,7 +951,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                 [self.prepareQueue addOperation:op];
             }
             dispatch_async(dispatch_get_main_queue(),^{
-                session.finished=YES;self.busy=NO;if(saved)self.activeID=entries.firstObject[@"id"];
+                session.finished=YES;self.busy=NO;if(saved && !append)self.activeID=entries.firstObject[@"id"];
                 [session record:@"batch finished; controls enabled; final refresh scheduled"];
                 [self refresh];
                 // Success is shown inline; avoid a modal alert interrupting six quick thumbnails.
@@ -1119,13 +1134,16 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (void)showImageActions:(NSString *)identifier {
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Ảnh trong VCAM" message:nil preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Chọn ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        self.activeID=identifier;
-        [self updateState:^(NSMutableDictionary *s){
-            NSUInteger index=[s[@"images"] indexOfObject:identifier];
-            if(index==NSNotFound)return;
-            s[@"start"]=@(index);
-            s[@"cursors"]=@{};
-        }];
+        self.busy=YES;[self updateBusyUI];
+        dispatch_async(self.worker,^{
+            BOOL ok=[VCStore selectImageForTargets:identifier];
+            dispatch_async(dispatch_get_main_queue(),^{
+                self.busy=NO;
+                if(ok)self.activeID=identifier;
+                [self refresh];
+                if(!ok)[self message:@"Không chuẩn bị hoặc lưu được ảnh đã chọn. Vẫn giữ ảnh trước đó."];
+            });
+        });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cắt" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         self.activeID=identifier;

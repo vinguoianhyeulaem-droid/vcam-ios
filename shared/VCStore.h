@@ -10,9 +10,11 @@
 + (NSURL *)imageURLForID:(NSString *)identifier;
 // Entries are {id: UUID, path: owned staging file}; commit in picker order.
 + (BOOL)commitImportedFiles:(NSArray<NSDictionary *> *)entries append:(BOOL)append;
++ (BOOL)selectImageForTargets:(NSString *)identifier;
 + (NSData *)dataForID:(NSString *)identifier;
 + (BOOL)saveImage:(NSData *)data identifier:(NSString *)identifier;
 + (NSDictionary *)nextForBundle:(NSString *)bundle;
++ (NSDictionary *)frameSavedForBundle:(NSString *)bundle token:(NSString *)token;
 // Read the next image without consuming its cursor. Return no JPEG when token matches.
 + (NSDictionary *)previewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken;
 @end

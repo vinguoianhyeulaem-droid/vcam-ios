@@ -72,8 +72,24 @@ int main(void) {
         if(image)CGImageRelease(image);if(decoded)CFRelease(decoded);
 
         NSDictionary *third=Stage(large);
+        Check([VCTestStore update:^(NSMutableDictionary *s){
+            s[@"enabled"]=@YES;s[@"targets"]=@[@"test.target"];s[@"start"]=@1;s[@"cursors"]=@{@"test.target":@0};
+        }],@"existing selection before append");
+        NSDictionary *oldPreview=[VCTestStore previewForBundle:@"test.target" knownToken:nil];
         Check([VCTestStore commitImportedFiles:@[third] append:YES],@"append");
-        Check([[VCTestStore state][@"images"] count]==3,@"append preserves old IDs");
+        NSDictionary *appended=[VCTestStore state];
+        Check([appended[@"images"] isEqualToArray:[ids arrayByAddingObject:third[@"id"]]],@"append preserves old positions");
+        Check([appended[@"start"] isEqual:@1] && [appended[@"cursors"][@"test.target"] isEqual:@0],@"append preserves start and cursor");
+        Check([[VCTestStore previewForBundle:@"test.target" knownToken:oldPreview[@"token"]][@"unchanged"] boolValue],@"first preview survives append");
+        CGImageRef retainedThumb=VCCreateThumbnail([VCTestStore imageURLForID:ids[0]],320);
+        Check(retainedThumb && !VCImageLooksBlack(retainedThumb),@"first thumbnail still decodes after append");
+        if(retainedThumb)CGImageRelease(retainedThumb);
+        Check(!Exists(third[@"id"],@".jpg") && [VCTestStore selectImageForTargets:third[@"id"]],@"select cold third image");
+        Check(Exists(third[@"id"],@".jpg") && [[VCTestStore state][@"cursors"] count]==0,@"third ready and old cursor cleared");
+        NSDictionary *manual=[VCTestStore previewForBundle:@"test.target" knownToken:oldPreview[@"token"]];
+        Check([manual[@"index"] isEqual:@2] && [manual[@"jpeg"] length] && ![manual[@"token"] isEqual:oldPreview[@"token"]],@"target receives third preview");
+        Check(![VCTestStore selectImageForTargets:NSUUID.UUID.UUIDString],@"missing selection rejected");
+        Check([[VCTestStore nextForBundle:@"test.target"][@"index"] isEqual:@2],@"capture still uses third image");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"enabled"]=@YES;s[@"targets"]=@[@"test.target"];s[@"start"]=@1;s[@"cursors"]=@{};}],@"enable and target");
         NSDictionary *next=[VCTestStore nextForBundle:@"test.target"];
         Check([next[@"index"] unsignedIntegerValue]==1 && [next[@"count"] unsignedIntegerValue]==3 && [next[@"jpeg"] length]>0,@"start/next contract");
@@ -85,6 +101,22 @@ int main(void) {
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@YES;}],@"resume automatic advance");
         Check([[VCTestStore nextForBundle:@"test.target"][@"index"] isEqual:@2],@"resume from held image");
         Check([[VCTestStore nextForBundle:@"test.target"][@"index"] isEqual:@0],@"automatic advance wraps");
+        NSDictionary *frame=[VCTestStore previewForBundle:@"test.target" knownToken:nil];
+        NSString *frameToken=frame[@"token"];
+        Check([frame[@"index"] isEqual:@1] && frameToken.length,@"video preview follows photo cursor");
+        Check([[VCTestStore previewForBundle:@"test.target" knownToken:frameToken][@"unchanged"] boolValue],@"preview alone does not advance");
+        Check([[VCTestStore frameSavedForBundle:@"other.target" token:frameToken][@"error"] isEqual:@"disabled-or-unselected"],@"reject unselected frame");
+        Check([[VCTestStore frameSavedForBundle:@"test.target" token:nil][@"error"] isEqual:@"invalid-token"],@"missing token cannot consume a photo");
+        NSDictionary *savedFrame=[VCTestStore frameSavedForBundle:@"test.target" token:frameToken];
+        Check([savedFrame[@"advanced"] boolValue] && !savedFrame[@"jpeg"],@"saved video snapshot advances without JPEG");
+        Check([[VCTestStore frameSavedForBundle:@"test.target" token:frameToken][@"error"] isEqual:@"stale-frame"],@"ignore duplicate save");
+        NSDictionary *following=[VCTestStore previewForBundle:@"test.target" knownToken:frameToken];
+        Check([following[@"index"] isEqual:@2] && [following[@"jpeg"] length],@"next preview after snapshot");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@NO;}],@"pause video advance");
+        Check([[VCTestStore frameSavedForBundle:@"test.target" token:following[@"token"]][@"advanced"] isEqual:@NO],@"hold saved frame");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@YES;}],@"resume video advance");
+        Check([[VCTestStore frameSavedForBundle:@"test.target" token:following[@"token"]][@"advanced"] boolValue],@"resume held frame");
+        Check([[VCTestStore previewForBundle:@"test.target" knownToken:nil][@"index"] isEqual:@0],@"video wraps");
         Check([[VCTestStore nextForBundle:@"other.target"][@"error"] isEqual:@"disabled-or-unselected"],@"target filter");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"enabled"]=@NO;}],@"disable");
         Check([VCTestStore nextForBundle:@"test.target"][@"jpeg"]==nil,@"disabled stays disabled");

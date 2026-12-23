@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 
 @interface VCStore ()
++ (NSDictionary *)consumeForBundle:(NSString *)bundle frameToken:(NSString *)token;
 + (NSString *)previewTokenForID:(NSString *)identifier;
 + (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken;
 @end
@@ -188,8 +189,10 @@
             [list addObject:identifier];
         }
         s[@"images"] = list;
-        s[@"start"] = @0;
-        s[@"cursors"] = @{};
+        if (!append || !before.count) {
+            s[@"start"] = @0;
+            s[@"cursors"] = @{};
+        }
         ok = [s writeToFile:[self path] atomically:YES];
         if (ok) {
             [self removeOldImages:before keeping:list];
@@ -205,6 +208,22 @@
     }
     if (ok) VCPostPreviewChanged();
     return ok;
+}
+
++ (BOOL)selectImageForTargets:(NSString *)identifier {
+    // Prepare outside state.lock so the daemon can continue serving the old
+    // selection. Resolve the UUID again in case the list changed during decode.
+    if (![self validID:identifier] || ![self dataForID:identifier].length) return NO;
+    __block BOOL found = NO;
+    BOOL saved = [self update:^(NSMutableDictionary *state) {
+        NSArray *images = state[@"images"];
+        NSUInteger index = images.count ? [images indexOfObject:identifier] : NSNotFound;
+        if (index == NSNotFound) return;
+        state[@"start"] = @(index);
+        state[@"cursors"] = @{};
+        found = YES;
+    }];
+    return saved && found;
 }
 
 + (NSURL *)imageURLForID:(NSString *)identifier {
@@ -358,6 +377,16 @@
 }
 
 + (NSDictionary *)nextForBundle:(NSString *)bundle {
+    return [self consumeForBundle:bundle frameToken:nil];
+}
+
++ (NSDictionary *)frameSavedForBundle:(NSString *)bundle token:(NSString *)token {
+    if (![token isKindOfClass:NSString.class] || !token.length || token.length > 512)
+        return @{@"error": @"invalid-token"};
+    return [self consumeForBundle:bundle frameToken:token];
+}
+
++ (NSDictionary *)consumeForBundle:(NSString *)bundle frameToken:(NSString *)token {
     int fd = [self lock];
     if (fd < 0) return @{@"error": @"store-lock"};
     NSDictionary *result = nil;
@@ -371,8 +400,12 @@
             NSMutableDictionary *cursors = [s[@"cursors"] mutableCopy] ?: [NSMutableDictionary dictionary];
             NSNumber *saved = cursors[bundle];
             NSUInteger index = VCSequenceIndex(ids.count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
-            NSData *data = [self dataForID:ids[index]];
-            if (!data.length || data.length > 8 * 1024 * 1024) {
+            // Compare and advance under the same lock. A saved video frame
+            // already has its pixels, so don't decode or transfer another JPEG.
+            NSData *data = token ? nil : [self dataForID:ids[index]];
+            if (token && ![token isEqualToString:[self previewTokenForID:ids[index]]]) {
+                result = @{@"error": @"stale-frame"};
+            } else if (!token && (!data.length || data.length > 8 * 1024 * 1024)) {
                 result = @{@"error": @"image-missing"};
             } else {
                 NSNumber *setting = s[@"advanceAfterCapture"];
@@ -383,7 +416,7 @@
                 }
                 if (!advance || [s writeToFile:[self path] atomically:YES]) {
                     cursorChanged = advance;
-                    result = @{
+                    result = token ? @{@"advanced": @(advance), @"index": @(index)} : @{
                         @"jpeg": data,
                         @"index": @(index),
                         @"count": @(ids.count)

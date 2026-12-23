@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import "../shared/VCPreviewSignal.h"
+#import "../shared/VCFrameCapture.h"
 #import <substrate.h>
 #import "../shared/VCMessaging.h"
 #import "VCCameraNotice.h"
@@ -580,7 +581,7 @@ static void VCMarkPreviewDirty(BOOL foreground) {
     os_unfair_lock_unlock(&VCPreviewLock);
 }
 
-static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description) {
+static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description, NSString **frameToken) {
     if (description) *description = NULL;
     if (!w || !h || w > 4096 || h > 4096 || !description) return NULL;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -602,6 +603,7 @@ static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt
     if (VCCachedVideoPixel && VCCachedVideoDescription && VCCachedVideoW == w && VCCachedVideoH == h && VCCachedVideoFmt == fmt) {
         outBuf = (CVPixelBufferRef)CFRetain(VCCachedVideoPixel);
         *description = (CMVideoFormatDescriptionRef)CFRetain(VCCachedVideoDescription);
+        *frameToken = VCRenderedVideoToken;
     }
     os_unfair_lock_unlock(&VCPreviewLock);
     return outBuf;
@@ -626,7 +628,8 @@ static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, 
     OSType fmt = CVPixelBufferGetPixelFormatType(imgBuf);
 
     CMVideoFormatDescriptionRef videoDesc = NULL;
-    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc);
+    NSString *frameToken = nil;
+    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc, &frameToken);
     if (!repBuf) {
         ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, sampleBuffer, connection);
         return;
@@ -644,6 +647,8 @@ static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, 
 
     @try {
         if (repSample) {
+            if (frameToken.length)
+                CMSetAttachment(repSample, VC_FRAME_TOKEN_KEY, (__bridge CFStringRef)frameToken, kCMAttachmentMode_ShouldNotPropagate);
             ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, repSample, connection);
         } else {
             ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, sampleBuffer, connection);
@@ -694,6 +699,25 @@ __attribute__((constructor)) static void VCInitialize(void) {
             return;
         }
         rocketbootstrap_distributedmessagingcenter_apply(center);
+
+        [NSNotificationCenter.defaultCenter addObserverForName:VC_FRAME_SAVED object:nil queue:nil usingBlock:^(NSNotification *note) {
+            if (![note.object isKindOfClass:NSString.class]) return;
+            NSString *token = [note.object copy];
+            if (!token.length || token.length > 512) return;
+            dispatch_async(VCVideoCacheQueue, ^{
+                @try {
+                    NSDictionary *reply;
+                    @synchronized (center) {
+                        reply = [center sendMessageAndReceiveReplyName:@"frameSaved"
+                            userInfo:@{@"bundle": bundle, @"token": token}];
+                    }
+                    if ([reply[@"advanced"] boolValue]) VCMarkPreviewDirty(YES);
+                    NSLog(@"[VCAM_IOS] frameSaved %@ advanced=%@ error=%@", bundle, reply[@"advanced"], reply[@"error"]);
+                } @catch (NSException *e) {
+                    NSLog(@"[VCAM_IOS] frameSaved IPC error %@", e.reason);
+                }
+            });
+        }];
 
         uint32_t notifyStatus = notify_register_dispatch(VC_PREVIEW_CHANGED_NOTIFICATION,
             &VCPreviewNotifyToken, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(int token) {
