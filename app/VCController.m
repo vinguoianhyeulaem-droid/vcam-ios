@@ -450,7 +450,6 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 @property(nonatomic,strong) dispatch_queue_t worker; // small state transactions and edits
 @property(nonatomic,strong) NSOperationQueue *importQueue;
 @property(nonatomic,strong) NSOperationQueue *displayQueue;
-@property(nonatomic,strong) NSOperationQueue *prepareQueue;
 @property(nonatomic,strong) NSCache<NSString *,UIImage *> *imageCache;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *imageVersions;
 @property(nonatomic,strong) NSDictionary *stateSnapshot;
@@ -499,7 +498,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (void)onResume:(NSNotification *)note { [self reloadLog]; }
 - (void)reloadLog {
     dispatch_async(self.worker,^{
-        NSString *text=[@"VCAM 0.2.16 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
+        NSString *text=[@"VCAM 0.2.17 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
         dispatch_async(dispatch_get_main_queue(),^{
             self.report.text=text;
             [self.report scrollRangeToVisible:NSMakeRange(text.length-1,1)];
@@ -536,14 +535,12 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.16";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.17";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
     self.displayQueue=[NSOperationQueue new];self.displayQueue.maxConcurrentOperationCount=2;
     self.displayQueue.qualityOfService=NSQualityOfServiceUserInitiated;
-    self.prepareQueue=[NSOperationQueue new];self.prepareQueue.maxConcurrentOperationCount=1;
-    self.prepareQueue.qualityOfService=NSQualityOfServiceUtility;
     self.imageCache=[NSCache new];self.imageCache.totalCostLimit=20*1024*1024;
     self.imageVersions=[NSMutableDictionary dictionary];self.stateSnapshot=@{};
     self.pendingThumbs=[NSMutableDictionary dictionary];self.thumbFailures=[NSMutableSet set];
@@ -591,7 +588,36 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                controller.viewIfLoaded.window && !controller.busy && !controller.movingImage)
                 [controller refresh];
         })==NOTIFY_STATUS_OK;
-    [self refresh];
+    [self prepareExistingImages];
+}
+- (void)prepareExistingImages {
+    // Older releases published .source files before their JPEG was ready.
+    // Migrate in order without changing any UUID, cursor or edit.
+    self.busy=YES;[self updateBusyUI];
+    dispatch_async(self.worker,^{
+        NSArray *ids=[VCStore state][@"images"];
+        NSMutableArray *failed=[NSMutableArray array];
+        BOOL updated=NO;
+        for(NSUInteger i=0;i<ids.count;i++){@autoreleasepool {
+            NSString *identifier=ids[i];
+            if([[VCStore imageURLForID:identifier].pathExtension isEqual:@"jpg"])continue;
+            dispatch_async(dispatch_get_main_queue(),^{
+                self.status.text=[NSString stringWithFormat:@"Chuẩn bị ảnh cũ %lu/%lu…",(unsigned long)i+1,(unsigned long)ids.count];
+            });
+            [VCStore logTransition:[NSString stringWithFormat:@"[VCAM JPEG] migrate %lu start",(unsigned long)i+1]];
+            BOOL ready=NO;
+            @try { ready=[VCStore dataForID:identifier].length>0; }
+            @catch(NSException *e){ [VCStore logTransition:e.name]; }
+            if(ready)updated=YES;
+            else [failed addObject:[@(i+1) stringValue]];
+            [VCStore logTransition:[NSString stringWithFormat:@"[VCAM JPEG] migrate %lu %@",(unsigned long)i+1,ready?@"ready":@"failed"]];
+        }}
+        if(updated)VCPostPreviewChanged();
+        dispatch_async(dispatch_get_main_queue(),^{
+            self.busy=NO;[self refresh];
+            if(failed.count)[self message:[NSString stringWithFormat:@"Không chuẩn bị được ảnh số %@. Ảnh gốc vẫn được giữ.",[failed componentsJoinedByString:@", "]]];
+        });
+    });
 }
 - (void)dealloc {
     if(_observingPreview)notify_cancel(_previewNotifyToken);
@@ -630,7 +656,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     if(self.busy)return;
     BOOL multiple=self.multiple.on;NSString *current=[self.activeID copy];
     self.busy=YES;++self.refreshGeneration;++self.renderGeneration;
-    [self.displayQueue cancelAllOperations];[self.prepareQueue cancelAllOperations];
+    [self.displayQueue cancelAllOperations];
     [self.pendingThumbs removeAllObjects];[self updateBusyUI];
     dispatch_async(self.worker,^{
         BOOL ok=[VCStore setMultiple:multiple currentIdentifier:current];
@@ -976,13 +1002,13 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 }
 - (void)beginImportDisplay:(VCImportSession *)session {
     self.importSession=session;self.showingImportGrid=YES;self.busy=YES;++self.refreshGeneration;++self.renderGeneration;
-    [self.displayQueue cancelAllOperations];[self.prepareQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];
+    [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];
     if(!self.append)self.displayedIDs=nil;
     [self.thumbFailures removeAllObjects];[self updateBusyUI];
     self.importItems=[NSMutableDictionary dictionary];self.importFailures=[NSMutableSet set];
     [self.thumbs reloadData];[self layoutImageGrid];self.thumbs.contentOffset=CGPointZero;
     self.status.text=[NSString stringWithFormat:@"Đang nhận 0/%lu ảnh từ thư viện…",(unsigned long)session.total];
-    [session record:[NSString stringWithFormat:@"picker returned %lu items; file requests <= 6; memory fallbacks <= 2; display decoders <= 2; first JPEG prioritized after commit",(unsigned long)session.total]];
+    [session record:[NSString stringWithFormat:@"picker returned %lu items; file requests <= 6; memory fallbacks <= 2; display decoders <= 2; prepare all JPEGs before commit",(unsigned long)session.total]];
 }
 - (void)publishImportItem:(NSDictionary *)entry index:(NSUInteger)index session:(VCImportSession *)session {
     if(self.importSession!=session || session.finished)return;
@@ -1017,7 +1043,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
             [self.importQueue addOperationWithBlock:^{@autoreleasepool {
                 @try {
                     NSDictionary *owned=VCLoadPickerImage(result,staging,session,index,fallbackGate);
-                    // Source ownership/metadata are sufficient to publish and commit.
+                    // Show staged thumbnails while the app prepares the final JPEGs.
                     dispatch_async(dispatch_get_main_queue(),^{[self publishImportItem:owned index:index session:session];});
                     if(owned){@synchronized(slots){slots[index]=owned;}}
                 } @finally {dispatch_group_leave(group);}
@@ -1025,25 +1051,29 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         }
         dispatch_group_notify(group,self.worker,^{
             NSMutableArray<NSDictionary *> *entries=[NSMutableArray array];
-            @synchronized(slots){for(id slot in slots)if([slot isKindOfClass:NSDictionary.class])[entries addObject:slot];}
+            // All providers have finished. Prepare one image at a time and
+            // publish only complete source/JPEG pairs, in picker order.
+            for(NSUInteger i=0;i<slots.count;i++){@autoreleasepool {
+                NSDictionary *slot=slots[i];
+                if(![slot isKindOfClass:NSDictionary.class])continue;
+                dispatch_async(dispatch_get_main_queue(),^{
+                    if(self.importSession==session && !session.finished)
+                        self.status.text=[NSString stringWithFormat:@"Chuẩn bị JPEG %lu/%lu…",(unsigned long)i+1,(unsigned long)slots.count];
+                });
+                [VCStore logTransition:[NSString stringWithFormat:@"[VCAM JPEG] import %lu start",(unsigned long)i+1]];
+                NSDictionary *prepared=nil;
+                @try { prepared=[VCStore prepareImportEntry:slot]; }
+                @catch(NSException *e){ [session record:e.name]; }
+                if(prepared)[entries addObject:prepared];
+                NSString *event=[NSString stringWithFormat:@"[VCAM JPEG] import %lu %@",(unsigned long)i+1,prepared?@"ready":@"failed"];
+                [session record:event];[VCStore logTransition:event];
+            }}
             NSTimeInterval committing=NSProcessInfo.processInfo.systemUptime;
             BOOL saved=entries.count && [VCStore commitImportedFiles:entries append:append];
             [session record:[NSString stringWithFormat:@"commit %.1f ms saved=%lu/%lu",(NSProcessInfo.processInfo.systemUptime-committing)*1000,
                 (unsigned long)(saved?entries.count:0),(unsigned long)results.count]];
             [[NSFileManager defaultManager] removeItemAtPath:staging error:nil];
             NSDictionary *committedState=[VCStore state];
-            // Current selection only. The daemon and app use the same per-ID lock;
-            // whichever gets it first generates exactly one derivative.
-            NSString *first=saved ? [VCStore selectedImageInState:committedState] : nil;
-            if(first && ![[VCStore imageURLForID:first].pathExtension isEqualToString:@"jpg"]){
-                NSBlockOperation *op=[NSBlockOperation blockOperationWithBlock:^{@autoreleasepool {
-                    NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
-                    BOOL ready=[VCStore dataForID:first].length>0;
-                    [session record:[NSString stringWithFormat:@"priority JPEG %.1f ms ready=%d",(NSProcessInfo.processInfo.systemUptime-begin)*1000,ready]];
-                }}];
-                op.qualityOfService=NSQualityOfServiceUserInitiated;
-                [self.prepareQueue addOperation:op];
-            }
             dispatch_async(dispatch_get_main_queue(),^{
                 if(self.importSession!=session)return;
                 session.finished=YES;self.busy=NO;

@@ -216,6 +216,8 @@ int main(void) {
             NSString *prepareID=cold[@"prepareID"];
             Check([cold[@"retry"] boolValue] && prepareID.length && !cold[@"jpeg"],@"cold preview returns promptly without decoding");
             Check(!Exists(prepareID,@".jpg"),@"IPC fast path did not write JPEG");
+            Check([[VCTestStore nextForBundle:@"camera.test"][@"error"] isEqual:@"image-missing"] &&
+                  !Exists(prepareID,@".jpg"),@"cold still capture does not decode or consume the frame");
             NSString *lockPath=[testRoot stringByAppendingPathComponent:@".jpeg-normalize.lock"];
             int gate=open(lockPath.fileSystemRepresentation,O_CREAT|O_RDWR,0600);
             Check(gate>=0 && flock(gate,LOCK_EX|LOCK_NB)==0,@"hold normalization gate");
@@ -227,6 +229,20 @@ int main(void) {
             Check([[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:current[@"token"]][@"unchanged"] boolValue],@"follow-up poll does not advance");
         }
         Check([[VCTestStore previewForBundle:@"other.test" knownToken:nil][@"index"] isEqual:@0],@"other target stays at first");
+        NSDictionary *pairA=[VCTestStore prepareImportEntry:Stage(large)];
+        NSDictionary *pairB=[VCTestStore prepareImportEntry:Stage(large)];
+        Check(pairA && pairB && [VCTestStore commitImportedFiles:@[pairA,pairB] append:NO],@"publish prepared batch");
+        for(NSDictionary *pair in @[pairA,pairB])
+            Check(Exists(pair[@"id"],@".source") && Exists(pair[@"id"],@".jpg"),@"both files promoted");
+        NSDictionary *initial=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil];
+        Check([initial[@"jpeg"] length] && [initial[@"index"] isEqual:@0],@"first preview is warm");
+        [VCTestStore frameSavedForBundle:@"camera.test" token:initial[@"token"]];
+        NSDictionary *afterSave=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:initial[@"token"]];
+        Check([afterSave[@"jpeg"] length] && [afterSave[@"index"] isEqual:@1] && !afterSave[@"retry"],@"next preview immediately available");
+        NSDictionary *broken=[VCTestStore prepareImportEntry:Stage(large)];
+        Check(broken && [[NSFileManager defaultManager] removeItemAtPath:[broken[@"path"] stringByAppendingString:@".jpg"] error:nil],@"simulate lost staged JPEG");
+        Check(![VCTestStore commitImportedFiles:@[broken] append:NO] && !Exists(broken[@"id"],@".source") &&
+              [[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:pairB[@"id"]],@"incomplete pair rolls back without changing selection");
         [[NSFileManager defaultManager] removeItemAtPath:testRoot error:nil];
         NSLog(@"PASS: %lu native storage/image assertions",(unsigned long)checks);
     }

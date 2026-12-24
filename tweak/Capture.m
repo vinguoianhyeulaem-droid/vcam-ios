@@ -519,7 +519,7 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
                 (unsigned long)[reply[@"jpeg"] length],(received-started)*1000, full ? @" · full retry" : @""]);
         }
         if ([reply[@"retry"] boolValue]) {
-            BOOL preparing = [reply[@"error"] isEqual:@"preparing"];
+            BOOL preparing = [reply[@"error"] isEqual:@"preparing"] || [reply[@"error"] isEqual:@"waiting-for-vcam-jpeg"];
             static NSTimeInterval lastRetryLog;
             if (received - lastRetryLog > 2.0) {
                 lastRetryLog = received;
@@ -998,6 +998,6 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        NSLog(@"[VCAM_IOS] v0.2.16 photo + live preview hooks installed %@", bundle);
+        NSLog(@"[VCAM_IOS] v0.2.17 photo + live preview hooks installed %@", bundle);
     }
 }

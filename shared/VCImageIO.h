@@ -115,9 +115,12 @@ static inline CGImageRef VCCreateImageFromJPEGSoftware(NSURL *url, BOOL displayP
     NSData *file = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
     if (!file.length || file.length > 64ULL * 1024 * 1024) return NULL;
     int w = 0, h = 0, comp = 0;
+    // Check before allocation: RGBA alone costs four bytes per source pixel.
+    if (!stbi_info_from_memory(file.bytes, (int)file.length, &w, &h, &comp) ||
+        w <= 0 || h <= 0 || (uint64_t)w * h > 16000000ULL) return NULL;
     unsigned char *pixels = stbi_load_from_memory((const stbi_uc *)file.bytes, (int)file.length, &w, &h, &comp, 4);
     if (!pixels) return NULL;
-    if (w <= 0 || h <= 0 || (unsigned long long)w * (unsigned long long)h > 150ULL * 1000 * 1000) {
+    if (w <= 0 || h <= 0 || (uint64_t)w * h > 16000000ULL) {
         stbi_image_free(pixels);
         return NULL;
     }
@@ -191,7 +194,9 @@ static inline CGImageRef VCCreateNormalizedImage(NSURL *url, NSUInteger limit, N
             if (drawn) CGImageRelease(drawn);
         }
     }
-    if (!best) {
+    double sourceWidth = [props[(__bridge NSString *)kCGImagePropertyPixelWidth] doubleValue];
+    double sourceHeight = [props[(__bridge NSString *)kCGImagePropertyPixelHeight] doubleValue];
+    if (!best && sourceWidth > 0 && sourceHeight > 0 && sourceWidth * sourceHeight <= 16000000.0) {
         CGImageRef full = CGImageSourceCreateImageAtIndex(source, 0,
             (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCache: @NO,
                                         (__bridge NSString *)kCGImageSourceShouldAllowFloat: @NO});

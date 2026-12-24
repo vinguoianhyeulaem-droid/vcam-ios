@@ -233,6 +233,17 @@
     }];
 }
 
++ (NSDictionary *)prepareImportEntry:(NSDictionary *)entry {
+    NSString *path = entry[@"path"];
+    if (![self validID:entry[@"id"]] || ![path isKindOfClass:NSString.class] || !path.length) return nil;
+    @autoreleasepool {
+        NSData *jpeg = VCNormalizedJPEG([NSURL fileURLWithPath:path]);
+        if (!jpeg.length || jpeg.length > 8 * 1024 * 1024 ||
+            ![jpeg writeToFile:[path stringByAppendingString:@".jpg"] atomically:YES]) return nil;
+        return @{@"id":entry[@"id"], @"path":path, @"prepared":@YES};
+    }
+}
+
 + (BOOL)commitImportedFiles:(NSArray<NSDictionary *> *)entries append:(BOOL)append {
     if (!entries.count) return NO;
     int fd = [self lock];
@@ -262,6 +273,14 @@
                 return NO;
             }
             [promoted addObject:identifier];
+            if ([entry[@"prepared"] boolValue]) {
+                NSString *jpegPath = [path stringByAppendingString:@".jpg"];
+                NSDictionary *jpegAttrs = [[NSFileManager defaultManager] attributesOfItemAtPath:jpegPath error:nil];
+                if (![jpegAttrs[NSFileType] isEqual:NSFileTypeRegular] || !jpegAttrs.fileSize ||
+                    jpegAttrs.fileSize > 8 * 1024 * 1024 ||
+                    ![[NSFileManager defaultManager] moveItemAtPath:jpegPath
+                         toPath:[self imagePath:identifier suffix:@".jpg"] error:nil]) return NO;
+            }
             [list addObject:identifier];
         }
         s[@"images"] = list;
@@ -519,7 +538,9 @@
             index = VCSequenceIndex(count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
             // Compare and advance under the same lock. A saved video frame
             // already has its pixels, so don't decode or transfer another JPEG.
-            NSData *data = token ? nil : [self dataForID:ids[index]];
+            // A capture must never decode a full source image inside the daemon.
+            NSData *data = (token || ![self validID:ids[index]]) ? nil : [NSData dataWithContentsOfFile:[self imagePath:ids[index] suffix:@".jpg"]
+                                                                options:NSDataReadingMappedIfSafe error:nil];
             if (token && ![token isEqualToString:[self previewTokenForID:ids[index]]]) {
                 result = @{@"error": @"stale-frame"};
             } else if (!token && (!data.length || data.length > 8 * 1024 * 1024)) {

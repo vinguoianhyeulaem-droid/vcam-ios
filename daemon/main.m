@@ -1,43 +1,13 @@
 #import <Foundation/Foundation.h>
 #import "../shared/VCStore.h"
 #import "../shared/VCMessaging.h"
-#import "../shared/VCPreviewSignal.h"
 
 @interface VCServer : NSObject
 @property(nonatomic,strong) NSMutableSet<NSString *> *awaitingPreview;
-@property(nonatomic,strong) NSMutableSet<NSString *> *preparing;
-@property(nonatomic,strong) dispatch_queue_t jpegQueue;
 - (NSDictionary *)message:(NSString *)name userInfo:(NSDictionary *)info;
 @end
 
 @implementation VCServer
-- (void)prepare:(NSString *)identifier bundle:(NSString *)bundle number:(NSUInteger)number {
-    @synchronized (self.preparing) {
-        if ([self.preparing containsObject:identifier]) return;
-        [self.preparing addObject:identifier];
-    }
-    dispatch_async(self.jpegQueue, ^{ @autoreleasepool {
-        NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
-        void (^log)(NSString *) = ^(NSString *stage) {
-            [VCStore logTransition:[NSString stringWithFormat:@"[JPEG] %@ image=%lu +%.0fms %@",
-                bundle,(unsigned long)number,(NSProcessInfo.processInfo.systemUptime-start)*1000,stage]];
-        };
-        BOOL ready = NO;
-        @try {
-            ready = [VCStore preparePreviewID:identifier progress:log];
-        } @catch (NSException *e) {
-            log(e.name);
-        }
-        log(ready ? @"ready" : @"failed · retry in 2s");
-        void (^finish)(void) = ^{
-            @synchronized (self.preparing) { [self.preparing removeObject:identifier]; }
-            if (ready) VCPostPreviewChanged();
-        };
-        if (ready) finish();
-        else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),self.jpegQueue,finish);
-    }});
-}
-
 - (NSDictionary *)message:(NSString *)name userInfo:(NSDictionary *)info {
     NSString *bundle = info[@"bundle"];
     if (![bundle isKindOfClass:NSString.class] || bundle.length > 256) {
@@ -75,8 +45,7 @@
         NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
         NSDictionary *reply = [VCStore cachedPreviewForBundle:bundle knownToken:knownToken];
         if (reply[@"prepareID"]) {
-            [self prepare:reply[@"prepareID"] bundle:bundle number:[reply[@"index"] unsignedIntegerValue]+1];
-            reply = @{@"available":@NO, @"retry":@YES, @"error":@"preparing", @"index":reply[@"index"]};
+            reply = @{@"available":@NO, @"retry":@YES, @"error":@"waiting-for-vcam-jpeg", @"index":reply[@"index"]};
         }
         if (!afterSave && !reply[@"jpeg"]) return reply;
         [VCStore logTransition:[NSString stringWithFormat:@"[DAEMON] %@ preview reply %@ · image=%@ bytes=%lu · %.0fms",
@@ -99,10 +68,9 @@
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        [VCStore logTransition:[NSString stringWithFormat:@"[DAEMON] 0.2.17 start pid=%d",NSProcessInfo.processInfo.processIdentifier]];
         VCServer *server = [VCServer new];
         server.awaitingPreview = [NSMutableSet set];
-        server.preparing = [NSMutableSet set];
-        server.jpegQueue = dispatch_queue_create("com.example.vcamios.jpeg", DISPATCH_QUEUE_SERIAL);
         CPDistributedMessagingCenter *center = VCCreateMessagingCenter(@"com.example.vcamios.ipc");
         if (!center) {
             NSLog(@"[VCAM_IOS] daemon cannot start messaging");

@@ -1,10 +1,10 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.16 (build 16) · bản trước trên main: [98c3ec8](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/98c3ec8).**
+**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.17 (build 17) · bản trước trên main: [26dfbfa](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/26dfbfa6375e02461b7c60c34ef4c6e4350341d5).**
 
-**Lỗi đang theo dõi:** log 0.2.14 lúc 10:16:56 cho thấy PhotoKit lưu thành công, STORE chuyển 1 → 2/3, daemon nhận yêu cầu preview nhưng không có dòng trả lời trong hơn 8 giây. Ảnh 1 mất 1.658 giây để nhận JPEG. Chưa đủ dữ liệu để phân biệt khóa file, giải mã chậm hay daemon dừng.
+**Log 0.2.16 lúc 14:08:** PhotoKit báo lưu thành công, STORE chuyển 1 → 2/3. Cả 5 lần tạo JPEG ảnh 2 đều có `decode + encode JPEG` nhưng không thấy `write JPEG` hay `ready`. Chưa đủ dữ liệu để kết luận daemon bị hệ thống dừng hay thiếu RAM.
 
-**Bản 0.2.16:** nếu ảnh chưa có JPEG, daemon trả `preparing` thay vì giải mã ngay trong yêu cầu IPC. Một hàng đợi nền chuẩn bị JPEG, không chạy trùng cùng ID. Khi còn luồng video, tweak giữ khung cũ và thử lại sau khoảng 200 ms. Khi ảnh sẵn sàng, daemon gửi thông báo làm mới. Không tăng cursor khi thử lại. Log cần tìm: `[JPEG] image lock unavailable` hoặc `normalization lock unavailable` (chưa lấy được khóa), `decode + encode JPEG`, `write JPEG`, `ready`, rồi `[DAEMON] preview reply JPEG`. Nếu thử lại, dùng ảnh mới chưa mở trình chỉnh sửa. Chưa kiểm thử trên iPhone.
+**Bản 0.2.17:** VCAM chuẩn bị JPEG lần lượt trước khi đưa ảnh mới vào danh sách. Nhập ảnh có thể lâu hơn, nhưng daemon chỉ đọc JPEG có sẵn. Sau nâng cấp, mở VCAM và đợi xử lý ảnh cũ còn thiếu JPEG, không cần nhập lại. Kiểm tra `[VCAM JPEG] migrate 2 ready` nếu ảnh 2 chưa có JPEG. Chọn ảnh 1, chụp hai lần, kiểm tra target hiện lần lượt ảnh 2 và 3. Nếu thấy `waiting-for-vcam-jpeg`, tìm dòng `failed` theo số ảnh. Dòng `[DAEMON] 0.2.17 start pid=...` giúp nhận biết daemon khởi động lại.
 
 ## Chọn gói cài đặt
 
@@ -46,7 +46,7 @@ Thời gian đầu dòng là lúc ghi log. Dòng tweak gửi bất đồng bộ,
 | Chụp C, quay về VCAM rồi mở lại target. | VCAM chọn A (1/3), target hiện A. Chỉ đổi app hoặc xem preview không được nhảy thêm. |
 | Chụp tiếp A rồi B. Tắt tự chuyển và chụp C hai lần. | Khi bật: A → B → C, mỗi lần đúng một bước. Khi tắt: giữ C. |
 | Đang ở B, thêm D, E. Thử cả chọn B bằng tay và tự chuyển từ A. | Thứ tự A–E, vẫn chọn **B** (2/5), target vẫn nhận B. Chỉ B có viền xanh, không tô xanh ô thêm ảnh hoặc ảnh đang nhập. Mỗi ảnh đã lưu có nút × đỏ. |
-| Chụp A → B khi B chưa được chuẩn hóa, sau đó tắt VCAM. | Khi chờ, giữ A hoặc tạm ngừng gửi khung khác định dạng, rồi hiện B. Khi tắt, trả camera thật. |
+| Mở VCAM sau nâng cấp, đợi chuẩn bị xong, chụp A → B rồi tắt VCAM. | B có JPEG ngay khi đổi ảnh, không cần mở trình sửa. Khi tắt, trả camera thật. |
 
 Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh trên preview và số ô đang chọn khi quay lại VCAM.
 
@@ -64,12 +64,13 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Đã kiểm tra bước chuẩn bị layout RootHide trên Windows; chưa xác minh build 0.2.16 trên macOS hoặc cài trên iPhone.
+- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Đã kiểm tra bước chuẩn bị layout RootHide trên Windows; chưa xác minh build 0.2.17 trên macOS hoặc cài trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.17 | Tạo JPEG trong VCAM trước khi nhập, bổ sung JPEG thiếu cho ảnh cũ và ghi PID daemon. |
 | 24/12/2026 | 0.2.16 | Chuẩn bị JPEG nền, tránh chờ khóa khi tải preview, ghi log các bước và kiểm thử tranh chấp khóa. |
 | 24/12/2026 | 0.2.15 | Thêm job RootHide arm64e song song với rootless arm64, kiểm tra DEB và kiến trúc Mach-O. |
 | 24/12/2026 | 0.2.14 | Tách báo lưu khỏi hàng đợi preview, thêm log gửi/nhận JPEG và test hai lần lưu với ảnh chưa chuẩn hóa. |

@@ -13,7 +13,9 @@
 + (NSString *)directory;
 // Source for ImageIO previews. Original import or legacy/edited JPEG; no decode.
 + (NSURL *)imageURLForID:(NSString *)identifier;
-// Entries are {id: UUID, path: owned staging file}; commit in picker order.
+// Prepare a sibling JPEG on the app's worker before publishing the batch.
++ (NSDictionary *)prepareImportEntry:(NSDictionary *)entry;
+// Entries are {id: UUID, path: owned staging file, prepared?: YES}.
 + (BOOL)commitImportedFiles:(NSArray<NSDictionary *> *)entries append:(BOOL)append;
 + (BOOL)selectImageForTargets:(NSString *)identifier;
 + (NSData *)dataForID:(NSString *)identifier;
@@ -23,7 +25,7 @@
 // Read the next image without consuming its cursor. Return no JPEG when token matches.
 + (NSDictionary *)previewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken;
 // Daemon fast path: no image lock or decode. A cold miss returns prepareID
-// for the daemon worker, never a cursor update.
+// so the caller can report a missing app-generated JPEG without advancing.
 + (NSDictionary *)cachedPreviewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken;
 + (BOOL)preparePreviewID:(NSString *)identifier progress:(void (^)(NSString *))progress;
 @end
