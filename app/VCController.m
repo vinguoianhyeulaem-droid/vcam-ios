@@ -510,7 +510,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (void)onResume:(NSNotification *)note { [self reloadLog]; }
 - (void)reloadLog {
     dispatch_async(self.worker,^{
-        NSString *text=[@"VCAM 0.2.24 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
+        NSString *text=[@"VCAM 0.2.26 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
         dispatch_async(dispatch_get_main_queue(),^{
             self.report.text=text;
             [self.report scrollRangeToVisible:NSMakeRange(text.length-1,1)];
@@ -558,7 +558,7 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.24";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.26";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
@@ -985,6 +985,8 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
         (unsigned long)[ids indexOfObject:selected]+1,(unsigned long)ids.count]:@"Chọn ảnh để bắt đầu";
     if(layerEnabled && [state[@"beforePreviewLayer"][@"images"] count])
         self.status.text=@"PreviewLayer · Một ảnh. Tắt để trở về bộ ảnh cũ.";
+    if(layerEnabled && [state[@"layerCaptureOnly"] boolValue])
+        self.status.text=selected ? @"PreviewLayer · Chỉ thay ảnh khi chụp" : @"PreviewLayer · Chọn một ảnh để chụp";
     [self.thumbs reloadData];[self layoutImageGrid];
     if(changed && self.multiple.on){
         [self.view layoutIfNeeded];
@@ -1346,6 +1348,15 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
     [a addAction:[UIAlertAction actionWithTitle:layerEnabled?@"Tắt PreviewLayer":@"Bật PreviewLayer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         [self updateState:^(NSMutableDictionary *state){state[@"previewLayerEnabled"]=@(!layerEnabled);}];
     }]];
+    if(layerEnabled){
+        BOOL captureOnly=[self.stateSnapshot[@"layerCaptureOnly"] boolValue];
+        NSString *title=captureOnly?@"✓ Chỉ thay ảnh khi chụp":@"Chỉ thay ảnh khi chụp";
+        [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            [self updateState:^(NSMutableDictionary *state){
+                if([state[@"previewLayerEnabled"] boolValue])state[@"layerCaptureOnly"]=@(!captureOnly);
+            }];
+        }]];
+    }
     [a addAction:[UIAlertAction actionWithTitle:appearance style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         [self dismissViewControllerAnimated:YES completion:^{[self chooseAppearance];}];
     }]];

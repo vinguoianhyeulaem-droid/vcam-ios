@@ -80,7 +80,7 @@ static void VCServerLog(NSString *line, NSString *checkTarget) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        [VCStore logTransition:[NSString stringWithFormat:@"[DAEMON] 0.2.24 start pid=%d",NSProcessInfo.processInfo.processIdentifier]];
+        [VCStore logTransition:[NSString stringWithFormat:@"[DAEMON] 0.2.26 start pid=%d",NSProcessInfo.processInfo.processIdentifier]];
         VCServer *server = [VCServer new];
         server.awaitingPreview = [NSMutableSet set];
         CPDistributedMessagingCenter *center = VCCreateMessagingCenter(@"com.example.vcamios.ipc");

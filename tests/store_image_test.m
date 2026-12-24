@@ -242,6 +242,14 @@ int main(void) {
         Check([layerReply[@"jpeg"] isEqual:initial[@"jpeg"]] && [layerReply[@"token"] isEqual:initial[@"token"]],@"both routes share selection");
         Check(![VCTestStore cachedPreviewForBundle:@"unselected" knownToken:nil layer:YES][@"jpeg"],@"layer respects target filter");
         Check([[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:initial[@"token"] layer:YES][@"unchanged"] boolValue],@"layer polls do not consume images");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"layerCaptureOnly"]=@YES;}],@"enable layer-only still mode");
+        NSDictionary *nativeLayer=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:initial[@"token"] layer:YES];
+        Check([nativeLayer[@"nativeLayer"] boolValue] && !nativeLayer[@"jpeg"] && !nativeLayer[@"unchanged"],@"release existing overlay even when token matches");
+        Check(![VCTestStore cachedPreviewForBundle:@"unselected" knownToken:nil layer:YES][@"nativeLayer"],@"layer-only mode respects target filter");
+        Check([[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil][@"jpeg"] isEqual:initial[@"jpeg"]],@"video data path unaffected");
+        Check([[VCTestStore nextForBundle:@"camera.test"][@"jpeg"] isEqual:initial[@"jpeg"]],@"still callback gets selected JPEG");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"layerCaptureOnly"]=@NO;}] &&
+              [[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil layer:YES][@"jpeg"] isEqual:initial[@"jpeg"]],@"overlay resumes on same selection");
         NSDictionary *singleLayer=[VCTestStore state];
         Check([singleLayer[@"images"] count]==1 && ![singleLayer[@"multiple"] boolValue] &&
               ![singleLayer[@"advanceAfterCapture"] boolValue],@"layer forces one image and disables advance");

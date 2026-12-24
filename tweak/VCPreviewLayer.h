@@ -8,6 +8,7 @@ static __weak AVCaptureSession *VCLayerSession; // camera queue only
 static NSUInteger VCLayerGeneration;
 static NSString *VCLayerToken;
 static UIImage *VCLayerImage;
+static BOOL VCNativeLayerReported;
 
 static void VCClearLayerOverlays(void) {
     for (CALayer *overlay in VCOverlays.objectEnumerator) [overlay removeFromSuperlayer];
@@ -85,7 +86,13 @@ static void VCRefreshLayers(NSUInteger generation) {
     }
     if (hosts.count) {
         NSDictionary *reply = VCPreviewReply(VCLayerToken, YES);
-        if (VCPreviewActionForReply(reply, NO) == VCPreviewClear) {
+        if ([reply[@"nativeLayer"] boolValue]) {
+            // Keep observing the session so switching back works without relaunch.
+            VCLayerToken = nil;
+            VCLayerImage = nil;
+            if (!VCNativeLayerReported) VCTrace(@"PreviewLayer · native preview · capture only");
+            VCNativeLayerReported = YES;
+        } else if (VCPreviewActionForReply(reply, NO) == VCPreviewClear) {
             VCLayerSession = nil;
             VCLayerToken = nil;
             VCLayerImage = nil;
@@ -93,6 +100,7 @@ static void VCRefreshLayers(NSUInteger generation) {
                    [reply[@"jpeg"] length] <= 8 * 1024 * 1024 && [reply[@"token"] isKindOfClass:NSString.class]) {
             UIImage *image = [[UIImage imageWithData:reply[@"jpeg"]] imageByPreparingForDisplay];
             if (image.CGImage) {
+                VCNativeLayerReported = NO;
                 VCLayerImage = image;
                 VCLayerToken = reply[@"token"];
                 VCTrace([NSString stringWithFormat:@"PreviewLayer ready · image=%lu",
@@ -116,6 +124,7 @@ static void VCRefreshLayers(NSUInteger generation) {
 static void VCSetPreviewLayerSession(AVCaptureSession *session) {
     if (!session && !VCLayerSession && !VCLayerImage) return;
     if (!session || VCLayerSession != session) {
+        VCNativeLayerReported = NO;
         VCLayerImage = nil;
         VCLayerToken = nil;
         dispatch_async(dispatch_get_main_queue(), ^{ VCClearLayerOverlays(); });

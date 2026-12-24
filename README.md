@@ -1,6 +1,18 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.24 (build 24) · bản trước trên main: [a6a284b](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/a6a284b8df5ea2c29576a7e381da0141b68aabc9).**
+**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.26 (build 26) · bản trước trên main: [9c0e65c](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/9c0e65c9582617df48c3500e60cc366c8ed4b767).**
+
+## Di chuyển nhãn camera (0.2.26)
+
+Kéo trực tiếp nhãn **VCAM · Camera trước/sau**, thả ở đâu nhãn ở đó trong vùng an toàn. Vị trí được nhớ riêng cho từng app target và tự điều chỉnh khi xoay máy hoặc đổi ống kính. **Chạm hai lần** vào nhãn để đưa về giữa phía trên. Chỉ vùng nhãn nhận thao tác; nếu che nút camera, kéo nhãn sang bên.
+
+## Thử nghiệm chỉ thay ảnh khi chụp trên PreviewLayer (0.2.25)
+
+Chọn một ảnh dễ nhận biết, vào **☰ → Bật PreviewLayer**, mở lại **☰ → Chỉ thay ảnh khi chụp**. Dấu ✓ là đang bật. Tùy chọn mặc định tắt, được lưu riêng và chỉ có hiệu lực khi PreviewLayer bật. Vẫn dùng một ảnh, không tự chuyển.
+
+- Tweak gỡ lớp ảnh VCAM khỏi AVCaptureVideoPreviewLayer để hiện camera thật. Khi chụp ảnh tĩnh, đường AVFoundation hiện có vẫn trả ảnh VCAM. Bỏ dấu ✓ để hiện lại lớp ảnh mà không cần đổi ảnh.
+- **Không thay đổi VideoDataOutput.** Với `layer=0 data=1` như lần đo 0.2.22, công tắc này không đổi preview. Nếu cả hai đường cùng hoạt động, kết quả phụ thuộc đường mà app dùng để hiển thị.
+- **Kiểm tra:** tìm `active layer=1` và `PreviewLayer · native preview · capture only`, di chuyển máy để kiểm tra preview. Chụp một lần, tìm `next reply=OK` và `still JPEG prepared`. Mở ảnh đã lưu để đối chiếu: log chỉ xác nhận đã chuẩn bị ảnh cho callback, không chứng minh app dùng ảnh đó khi lưu. Thử tắt tùy chọn và kiểm tra `PreviewLayer ready`.
 
 ## PreviewLayer đơn ảnh (0.2.24)
 
@@ -37,7 +49,7 @@ Mở **☰ → Giao diện** và chọn **Sáng**, **Tối** hoặc **Theo đi�
 ## Camera trước/sau trên app target
 
 - Bỏ chế độ “Chỉ thay ảnh khi chụp”. VCAM thay cả preview và ảnh chụp như 0.2.17. Bản nâng cấp bỏ qua công tắc cũ, giữ danh sách ảnh, vị trí và tùy chọn tự chuyển.
-- Khi VCAM bật, đã có ảnh và camera của target đang chạy, nhãn **VCAM · Camera trước** hoặc **VCAM · Camera sau** nằm ở giữa phía trên màn hình, có thêm tên ống kính nếu nhận diện được. Nhãn không tự tắt sau 2 giây, không nhận chạm và không được ghép vào ảnh.
+- Khi VCAM bật, đã có ảnh và camera của target đang chạy, nhãn **VCAM · Camera trước** hoặc **VCAM · Camera sau** hiện ở vị trí đã lưu, có thêm tên ống kính nếu nhận diện được. Nhãn không tự tắt sau 2 giây và không được ghép vào ảnh.
 - Kiểm tra: mở camera hơn 5 giây, đổi sau → trước → sau, xoay máy, chụp rồi kiểm tra ảnh và vị trí tiếp theo. Nhãn phải cập nhật tại chỗ, không che thao tác. Khi dừng camera, đưa app xuống nền hoặc tắt VCAM, nhãn phải ẩn.
 
 **Lý do bỏ chế độ cũ:** log 0.2.19 lúc 17:54 ghi nhận 3 lần PhotoKit tạo ảnh, nhưng không có yêu cầu lấy ảnh VCAM trước khi đóng dấu. Không còn mã nguồn app chụp để tích hợp. Không dùng riêng tín hiệu lưu PhotoKit để tăng vị trí khi chưa gửi frame VCAM.
@@ -99,12 +111,14 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.24 trên iPhone.
+- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.26 trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.26 | Kéo nhãn camera tự do, lưu vị trí riêng từng target, chạm hai lần để đặt lại. |
+| 24/12/2026 | 0.2.25 | Thêm tùy chọn xem camera thật trên PreviewLayer và giữ đường chụp ảnh tĩnh VCAM. |
 | 24/12/2026 | 0.2.24 | PreviewLayer chỉ dùng một ảnh, ẩn hai tùy chọn và khôi phục bộ ảnh cũ khi tắt. |
 | 24/12/2026 | 0.2.23 | PreviewLayer tùy chọn, tải trước JPEG, ghi log nền và đo thời gian chờ khóa/IPC. |
 | 24/12/2026 | 0.2.22 | Ghi số kết nối PreviewLayer và VideoDataOutput trong Nhật ký chuyển ảnh. |

@@ -6,6 +6,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <substrate.h>
+#import "VCBadgePosition.h"
 
 static BOOL VCReadStatus(BOOL *layerEnabled);
 static NSDictionary *VCPreviewReply(NSString *knownToken, BOOL layer);
@@ -15,8 +16,6 @@ static void VCTrace(NSString *event);
 static __weak AVCaptureSession *VCCurrentSession;
 static __weak AVCaptureDevice *VCReportedDevice;
 static NSMapTable<AVCaptureSession *,NSString *> *VCPreviewRoutes;
-static UIWindow *VCBadgeWindow;
-static UILabel *VCBadgeLabel;
 static dispatch_queue_t VCCameraWorkQueue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
@@ -52,7 +51,90 @@ static NSString *VCCameraTitle(AVCaptureDevice *device) {
     return lens.length ? [NSString stringWithFormat:@"%@ · %@", side, lens] : side;
 }
 
-// Never make this window key: touches and keyboard focus stay with the host.
+static NSString *const VCBadgePositionKey = @"com.example.vcamios.cameraBadgePosition";
+
+@interface VCAMCameraBadgeController : UIViewController
+@property(nonatomic,strong) UILabel *badge;
+@property(nonatomic) CGPoint fraction;
+@property(nonatomic) CGSize travel;
+@property(nonatomic) CGPoint dragStart;
+@end
+
+@implementation VCAMCameraBadgeController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.clearColor;
+    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:VCBadgePositionKey];
+    self.fraction = saved ? CGPointMake(VCBadgeFraction([saved[@"x"] doubleValue]),
+                                        VCBadgeFraction([saved[@"y"] doubleValue])) : CGPointMake(0.5, 0);
+    UILabel *badge = [UILabel new];
+    badge.textColor = UIColor.whiteColor;
+    badge.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    badge.textAlignment = NSTextAlignmentCenter;
+    badge.adjustsFontSizeToFitWidth = YES;
+    badge.minimumScaleFactor = 0.8;
+    badge.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.8];
+    badge.layer.cornerRadius = 18;
+    badge.clipsToBounds = YES;
+    badge.userInteractionEnabled = YES;
+    badge.accessibilityHint = @"Kéo để di chuyển, chạm hai lần để về vị trí ban đầu.";
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)];
+    pan.maximumNumberOfTouches = 1;
+    [badge addGestureRecognizer:pan];
+    UITapGestureRecognizer *reset = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(resetPosition)];
+    reset.numberOfTapsRequired = 2;
+    [badge addGestureRecognizer:reset];
+    self.badge = badge;
+    [self.view addSubview:badge];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect safe = self.view.safeAreaLayoutGuide.layoutFrame;
+    if (CGRectIsEmpty(safe)) return;
+    CGFloat padding = MIN(8, MIN(safe.size.width,safe.size.height)/4);
+    CGRect area = CGRectInset(safe,padding,padding);
+    CGFloat width = MIN(area.size.width,ceil(self.badge.intrinsicContentSize.width)+24);
+    CGFloat height = MIN(area.size.height,36);
+    self.travel = CGSizeMake(area.size.width-width,area.size.height-height);
+    self.badge.frame = CGRectMake(area.origin.x+self.fraction.x*self.travel.width,
+                                  area.origin.y+self.fraction.y*self.travel.height,width,height);
+}
+- (void)drag:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan) self.dragStart = self.fraction;
+    if (pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed) {
+        self.fraction = self.dragStart;
+    } else {
+        CGPoint delta = [pan translationInView:self.view];
+        [pan setTranslation:CGPointZero inView:self.view];
+        self.fraction = CGPointMake(VCBadgeMove(self.fraction.x,delta.x,self.travel.width),
+                                    VCBadgeMove(self.fraction.y,delta.y,self.travel.height));
+        if (pan.state == UIGestureRecognizerStateEnded) {
+            [NSUserDefaults.standardUserDefaults setObject:@{@"x":@(self.fraction.x),@"y":@(self.fraction.y)}
+                                                   forKey:VCBadgePositionKey];
+        }
+    }
+    [self.view setNeedsLayout];
+}
+- (void)resetPosition {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:VCBadgePositionKey];
+    self.fraction = CGPointMake(0.5,0);
+    [self.view setNeedsLayout];
+}
+@end
+
+@interface VCAMCameraBadgeWindow : UIWindow
+@end
+@implementation VCAMCameraBadgeWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    VCAMCameraBadgeController *root = (VCAMCameraBadgeController *)self.rootViewController;
+    return hit == root.badge ? hit : nil;
+}
+@end
+
+static VCAMCameraBadgeWindow *VCBadgeWindow;
+
+// Never make this window key. Only the badge itself intercepts touches.
 static void VCSetCameraBadge(NSString *title) {
     UIApplication *app = UIApplication.sharedApplication;
     UIWindowScene *scene = nil;
@@ -67,47 +149,22 @@ static void VCSetCameraBadge(NSString *title) {
         (!scene && app.connectedScenes.count) || VCBadgeWindow.windowScene != scene) {
         VCBadgeWindow.hidden = YES;
         VCBadgeWindow = nil;
-        VCBadgeLabel = nil;
         if (!title || app.applicationState != UIApplicationStateActive || (!scene && app.connectedScenes.count)) return;
     }
     if (!VCBadgeWindow) {
-        UIWindow *window = scene ? [[UIWindow alloc] initWithWindowScene:scene]
-                                 : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        VCAMCameraBadgeWindow *window = scene ? [[VCAMCameraBadgeWindow alloc] initWithWindowScene:scene]
+                                 : [[VCAMCameraBadgeWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
         window.windowLevel = UIWindowLevelNormal + 1;
         window.backgroundColor = UIColor.clearColor;
-        window.userInteractionEnabled = NO;
-        UIViewController *root = [UIViewController new];
-        root.view.backgroundColor = UIColor.clearColor;
-        root.view.userInteractionEnabled = NO;
+        VCAMCameraBadgeController *root = [VCAMCameraBadgeController new];
         window.rootViewController = root;
-        UILabel *label = [UILabel new];
-        label.translatesAutoresizingMaskIntoConstraints = NO;
-        label.textColor = UIColor.whiteColor;
-        label.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-        label.textAlignment = NSTextAlignmentCenter;
-        label.adjustsFontSizeToFitWidth = YES;
-        label.minimumScaleFactor = 0.8;
-        UIView *pill = [UIView new];
-        pill.translatesAutoresizingMaskIntoConstraints = NO;
-        pill.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.8];
-        pill.layer.cornerRadius = 16;
-        [root.view addSubview:pill];
-        [pill addSubview:label];
-        UILayoutGuide *safe = root.view.safeAreaLayoutGuide;
-        [NSLayoutConstraint activateConstraints:@[
-            [pill.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-            [pill.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-            [pill.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-16],
-            [pill.heightAnchor constraintEqualToConstant:32],
-            [label.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:12],
-            [label.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-12],
-            [label.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor]
-        ]];
+        [root loadViewIfNeeded];
         VCBadgeWindow = window;
-        VCBadgeLabel = label;
         window.hidden = NO;
     }
-    VCBadgeLabel.text = [@"VCAM · " stringByAppendingString:title];
+    VCAMCameraBadgeController *root = (VCAMCameraBadgeController *)VCBadgeWindow.rootViewController;
+    root.badge.text = [@"VCAM · " stringByAppendingString:title];
+    [root.view setNeedsLayout];
 }
 
 // Read-only diagnostics on the camera queue. Connections describe routing,

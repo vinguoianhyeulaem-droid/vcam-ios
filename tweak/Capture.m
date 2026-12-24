@@ -362,7 +362,7 @@ static void VCInstallPhotoHooks(Class cls) {
                 if (pixels) objc_setAssociatedObject(photo, &VCPixelKey, pixels, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(photo, &VCDataKey, self.jpeg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(photo, &VCImageKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                NSLog(@"[VCAM_IOS] prepared photo bundle=%@", bundle);
+                VCTrace(@"still JPEG prepared · photo callback");
             }
         }
     }
@@ -385,7 +385,7 @@ error:(NSError *)error {
         }
     }
     CMSampleBufferRef replacement = self.jpeg ? VCSample(self.jpeg, sample) : NULL;
-    if (replacement) NSLog(@"[VCAM_IOS] substituted legacy photo sample %@", bundle);
+    if (replacement) VCTrace(@"still JPEG prepared · legacy photo callback");
     @try {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -465,7 +465,7 @@ static void VCStill(id self, SEL cmd, AVCaptureConnection *connection, void (^co
         VCTrace([NSString stringWithFormat:@"still callback sample=%d error=%ld",sample!=NULL,(long)error.code]);
         NSData *jpeg = (!error && sample) ? VCNext() : nil;
         CMSampleBufferRef replacement = jpeg ? VCSample(jpeg, sample) : NULL;
-        if (replacement) NSLog(@"[VCAM_IOS] substituted still image sample %@", bundle);
+        if (replacement) VCTrace(@"still JPEG prepared · still image callback");
         @try {
             completion(replacement ?: sample, error);
         } @finally {
@@ -1032,7 +1032,7 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        VCTrace(@"0.2.24 · hooks installed");
-        NSLog(@"[VCAM_IOS] v0.2.24 photo + live preview hooks installed %@", bundle);
+        VCTrace(@"0.2.26 · hooks installed");
+        NSLog(@"[VCAM_IOS] v0.2.26 photo + live preview hooks installed %@", bundle);
     }
 }

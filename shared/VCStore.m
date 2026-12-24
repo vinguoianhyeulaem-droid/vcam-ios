@@ -124,6 +124,8 @@
         !s[@"advanceAfterCapture"] || [s[@"advanceAfterCapture"] boolValue] ? @"BẬT" : @"TẮT",
         selected ? (unsigned long)[ids indexOfObject:selected]+1 : 0UL, (unsigned long)ids.count];
     [report appendString:[s[@"previewLayerEnabled"] boolValue] ? @"PreviewLayer BẬT\n" : @"PreviewLayer TẮT\n"];
+    if ([s[@"previewLayerEnabled"] boolValue] && [s[@"layerCaptureOnly"] boolValue])
+        [report appendString:@"PreviewLayer · Chỉ thay ảnh khi chụp\n"];
     if (![s[@"targets"] count]) [report appendString:@"Chưa chọn app target\n"];
     for (NSString *target in s[@"targets"]) {
         NSNumber *cursor = s[@"cursors"][target] ?: s[@"start"];
@@ -499,6 +501,10 @@
         if ((layer && ![s[@"previewLayerEnabled"] boolValue]) || ![bundle isKindOfClass:NSString.class] ||
             ![s[@"enabled"] boolValue] || ![s[@"targets"] containsObject:bundle] || !ids.count)
             return @{@"available": @NO, @"error": @"disabled-or-unselected"};
+        // Check before the known-token shortcut: an existing overlay must clear
+        // even when the selected JPEG is unchanged. Video and still reads pass through.
+        if (layer && [s[@"layerCaptureOnly"] boolValue])
+            return @{@"available":@NO, @"nativeLayer":@YES};
         NSNumber *saved = s[@"cursors"][bundle];
         NSUInteger index = VCSequenceIndex(ids.count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
         NSString *identifier = ids[index];
