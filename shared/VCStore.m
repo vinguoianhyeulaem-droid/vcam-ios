@@ -11,6 +11,7 @@
 + (NSDictionary *)consumeForBundle:(NSString *)bundle frameToken:(NSString *)token;
 + (NSString *)previewTokenForID:(NSString *)identifier;
 + (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken;
++ (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken wait:(BOOL)wait progress:(void (^)(NSString *))progress;
 @end
 
 @implementation VCStore
@@ -53,7 +54,11 @@
     int fd = open([path stringByAppendingString:@".lock"].fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
     if (fd < 0) return NO;
     @try {
-        if (flock(fd, LOCK_EX) != 0) return NO;
+        // A suspended log viewer/writer must not stall camera IPC or JPEG work.
+        for (NSUInteger attempt = 0; flock(fd, LOCK_EX | LOCK_NB) != 0; attempt++) {
+            if (attempt >= 10) return NO;
+            usleep(1000);
+        }
         if (!event) return [@[] writeToFile:path atomically:YES];
         NSMutableArray *rows = [NSMutableArray arrayWithContentsOfFile:path] ?: [NSMutableArray array];
         NSDateFormatter *clock = [NSDateFormatter new];
@@ -108,16 +113,18 @@
                                   [state[@"start"] unsignedIntegerValue])];
 }
 
-+ (int)lock {
++ (int)stateLockWithFlags:(int)flags {
     NSString *path = [[self directory] stringByAppendingPathComponent:@"state.lock"];
     int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
     if (fd < 0) return -1;
-    if (flock(fd, LOCK_EX) != 0) {
+    if (flock(fd, flags) != 0) {
         close(fd);
         return -1;
     }
     return fd;
 }
+
++ (int)lock { return [self stateLockWithFlags:LOCK_EX]; }
 
 + (NSDictionary *)state {
     int fd = [self lock];
@@ -134,7 +141,7 @@
     return [[self directory] stringByAppendingPathComponent:[identifier stringByAppendingString:suffix]];
 }
 
-+ (int)imageLock:(NSString *)identifier {
++ (int)imageLock:(NSString *)identifier wait:(BOOL)wait {
     NSString *dir = [[self directory] stringByAppendingPathComponent:@".image-locks"];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
                               withIntermediateDirectories:YES
@@ -143,20 +150,22 @@
     // Keep lock files: unlinking a lock can create two independent locks for one image.
     int fd = open([[dir stringByAppendingPathComponent:identifier] fileSystemRepresentation], O_CREAT | O_RDWR, 0600);
     if (fd < 0) return -1;
-    if (flock(fd, LOCK_EX) != 0) {
+    if (flock(fd, wait ? LOCK_EX : (LOCK_EX | LOCK_NB)) != 0) {
         close(fd);
         return -1;
     }
     return fd;
 }
 
++ (int)imageLock:(NSString *)identifier { return [self imageLock:identifier wait:YES]; }
+
 // A cross-process gate prevents separate JPEG misses from decoding large
 // images concurrently. Cached JPEG reads do not use this gate.
-+ (int)normalizationLock {
++ (int)normalizationLockWaiting:(BOOL)wait {
     NSString *path = [[self directory] stringByAppendingPathComponent:@".jpeg-normalize.lock"];
     int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
     if (fd < 0) return -1;
-    if (flock(fd, LOCK_EX) != 0) { close(fd); return -1; }
+    if (flock(fd, wait ? LOCK_EX : (LOCK_EX | LOCK_NB)) != 0) { close(fd); return -1; }
     return fd;
 }
 
@@ -313,10 +322,21 @@
 }
 
 + (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken {
+    return [self dataForID:identifier token:outToken wait:YES progress:nil];
+}
+
++ (BOOL)preparePreviewID:(NSString *)identifier progress:(void (^)(NSString *))progress {
+    return [self dataForID:identifier token:NULL wait:NO progress:progress].length > 0;
+}
+
++ (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken wait:(BOOL)wait progress:(void (^)(NSString *))progress {
     if (outToken) *outToken = nil;
     if (![self validID:identifier]) return nil;
-    int fd = [self imageLock:identifier];
-    if (fd < 0) return nil;
+    int fd = [self imageLock:identifier wait:wait];
+    if (fd < 0) {
+        if (progress) progress(@"image lock unavailable");
+        return nil;
+    }
     NSData *result = nil;
     @try {
         NSString *jpegPath = [self imagePath:identifier suffix:@".jpg"];
@@ -324,13 +344,18 @@
         if (!result.length) {
             NSURL *source = [NSURL fileURLWithPath:[self imagePath:identifier suffix:@".source"]];
             if (![[NSFileManager defaultManager] fileExistsAtPath:source.path]) return nil;
-            int normalizeFD = [self normalizationLock];
-            if (normalizeFD < 0) return nil;
+            int normalizeFD = [self normalizationLockWaiting:wait];
+            if (normalizeFD < 0) {
+                if (progress) progress(@"normalization lock unavailable");
+                return nil;
+            }
             @try {
             // Ghi lại cách chuẩn hóa ảnh (định dạng, kích thước, từng bước giải mã, thời gian) để hiển thị log trên ô ảnh.
             NSString *note = nil;
+            if (progress) progress(@"decode + encode JPEG");
             CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
             result = VCNormalizedJPEGEx(source, &note);
+            if (progress) progress(result.length ? @"write JPEG" : @"decode failed");
             double elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1000.0;
             unsigned long long sourceSize = [[[NSFileManager defaultManager] attributesOfItemAtPath:source.path error:nil] fileSize];
             BOOL written = YES;
@@ -404,8 +429,8 @@
 
 // Short snapshot only. Never hold state.lock while normalizing a preview.
 + (NSDictionary *)previewSelectionForBundle:(NSString *)bundle {
-    int fd = [self lock];
-    if (fd < 0) return @{@"available": @NO, @"error": @"store-lock"};
+    int fd = [self stateLockWithFlags:LOCK_SH | LOCK_NB];
+    if (fd < 0) return @{@"available": @NO, @"retry": @YES, @"error": @"store-lock"};
     @try {
         NSDictionary *s = [self read];
         NSArray *ids = s[@"images"];
@@ -418,6 +443,26 @@
         if (!token.length) return @{@"available": @NO, @"error": @"image-missing"};
         return @{@"available": @YES, @"id": identifier, @"token": token, @"index": @(index), @"count": @(ids.count)};
     } @finally { flock(fd, LOCK_UN); close(fd); }
+}
+
++ (NSDictionary *)cachedPreviewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken {
+    NSDictionary *selection = [self previewSelectionForBundle:bundle];
+    if (![selection[@"available"] boolValue]) return selection;
+    NSString *identifier = selection[@"id"], *token = selection[@"token"];
+    if ([knownToken isEqualToString:token])
+        return @{@"available":@YES, @"unchanged":@YES, @"token":token};
+    // JPEG publication and edits use atomic rename. Recheck the file identity
+    // and selection after reading so an edit cannot pair old bytes with a new token.
+    NSString *path = [self imagePath:identifier suffix:@".jpg"];
+    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if (!data.length)
+        return @{@"available":@NO, @"retry":@YES, @"error":@"preparing", @"prepareID":identifier, @"index":selection[@"index"]};
+    NSDictionary *latest = [self previewSelectionForBundle:bundle];
+    if (![latest[@"available"] boolValue]) return latest;
+    if (![token isEqualToString:latest[@"token"]])
+        return @{@"available":@NO, @"retry":@YES, @"error":@"selection-changed"};
+    if (data.length > 8 * 1024 * 1024) return @{@"available":@NO, @"error":@"image-missing"};
+    return @{@"available":@YES, @"token":token, @"jpeg":data, @"index":latest[@"index"], @"count":latest[@"count"]};
 }
 
 + (NSDictionary *)previewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken {

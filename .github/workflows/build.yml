@@ -9,8 +9,24 @@ permissions:
 
 jobs:
   build:
+    name: Build ${{ matrix.scheme }} (${{ matrix.arch }})
     runs-on: macos-15
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scheme: rootless
+            arch: arm64
+            theos: theos
+            artifact: VCAM-iOS-rootless
+          - scheme: roothide
+            arch: arm64e
+            theos: roothide
+            artifact: VCAM-iOS-roothide-arm64e
+    env:
+      SCHEME: ${{ matrix.scheme }}
+      BUILD_ARCH: ${{ matrix.arch }}
 
     steps:
       - uses: actions/checkout@v4
@@ -19,29 +35,47 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
-        run: brew install ldid xz
+        run: brew install ldid xz dpkg
 
       - name: Install Theos
         run: |
-          git clone --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          git clone --recursive "https://github.com/${{ matrix.theos }}/theos.git" "$RUNNER_TEMP/theos"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
 
       - name: Add project libraries
         run: |
-          mkdir -p "$THEOS/lib/iphone/rootless"
-          if [ -d ci-libs ]; then
+          if [ "$SCHEME" = rootless ] && [ -d ci-libs ]; then
             cp -R ci-libs/. "$THEOS/lib/iphone/rootless/"
           fi
 
-      - name: Build rootless package
+      - name: Build and verify DEB
         run: |
+          if [ "$SCHEME" = roothide ]; then
+            bash scripts/prepare-roothide.sh "$RUNNER_TEMP/vcam-roothide"
+            cd "$RUNNER_TEMP/vcam-roothide"
+          fi
           chmod +x layout/DEBIAN/*
-          make clean
-          make package FINALPACKAGE=1
+          make clean THEOS_PACKAGE_SCHEME="$SCHEME" ARCHS="$BUILD_ARCH"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME="$SCHEME" ARCHS="$BUILD_ARCH"
+          set -- packages/*.deb
+          test "$#" = 1 && test -f "$1" || exit 1
+          test "$(dpkg-deb -f "$1" Architecture)" = "iphoneos-$BUILD_ARCH"
+          unpack="$RUNNER_TEMP/unpacked"
+          dpkg-deb -x "$1" "$unpack"
+          root="$unpack"
+          if [ "$SCHEME" = rootless ]; then root="$unpack/var/jb"; fi
+          plutil -lint "$root/Library/LaunchDaemons/com.example.vcamios.daemon.plist"
+          tweak=$(find "$root" -type f -name VCAMIOSCapture.dylib -print)
+          for binary in "$root/Applications/VCAMIOS.app/VCAMIOS" "$root/usr/libexec/vcamiosd" "$tweak"; do
+            test -f "$binary"
+            xcrun lipo "$binary" -verify_arch "$BUILD_ARCH"
+          done
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$1" "$GITHUB_WORKSPACE/dist/"
 
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
-          name: VCAM-iOS-rootless
-          path: packages/*.deb
+          name: ${{ matrix.artifact }}
+          path: dist/*.deb
           if-no-files-found: error

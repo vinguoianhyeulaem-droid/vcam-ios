@@ -519,12 +519,17 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
                 (unsigned long)[reply[@"jpeg"] length],(received-started)*1000, full ? @" · full retry" : @""]);
         }
         if ([reply[@"retry"] boolValue]) {
-            VCTrace(@"preview retry: selection-changed");
+            BOOL preparing = [reply[@"error"] isEqual:@"preparing"];
+            static NSTimeInterval lastRetryLog;
+            if (received - lastRetryLog > 2.0) {
+                lastRetryLog = received;
+                VCTrace([NSString stringWithFormat:@"preview retry: %@",reply[@"error"] ?: @"unknown"]);
+            }
             // A new selection raced with a previous decode. Preserve the old
             // frame and issue another asynchronous request, not a black flash.
             os_unfair_lock_lock(&VCPreviewLock);
             VCPreviewRefreshQueued = NO;
-            if (VCPreviewNextPoll != 0) VCPreviewNextPoll = received + 0.05;
+            if (VCPreviewNextPoll != 0) VCPreviewNextPoll = received + (preparing ? 0.20 : 0.05);
             if (VCRequestFullPreview) VCQueuePreviewRefreshLocked(received);
             os_unfair_lock_unlock(&VCPreviewLock);
             return;
@@ -993,6 +998,6 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        NSLog(@"[VCAM_IOS] v0.2.14 photo + live preview hooks installed %@", bundle);
+        NSLog(@"[VCAM_IOS] v0.2.16 photo + live preview hooks installed %@", bundle);
     }
 }

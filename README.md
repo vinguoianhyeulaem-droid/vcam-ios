@@ -1,8 +1,23 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 rootless · phiên bản 0.2.14 (build 14) · bản trước trên main: [2954570](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/2954570).**
+**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.16 (build 16) · bản trước trên main: [98c3ec8](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/98c3ec8).**
 
-**Đang kiểm tra:** log 0.2.13 ngày 24/12 cho thấy hai lần lưu PhotoKit thành công, STORE chuyển 1 → 2 lúc 09:48:58 và 2 → 3 lúc 09:49:01. VCAM hiện 3/3 nhưng người dùng xác nhận **target đứng ở ảnh 2**, không phải hiện camera thật. Chưa thấy phản hồi tweak hoặc preview 3. Chưa biết do IPC, tải JPEG, dựng ảnh hay target dừng phiên. Bản 0.2.14 tách hàng đợi báo lưu, ưu tiên IPC một chiều khi có hỗ trợ và kiểm tra lại preview sau 350 ms. Chưa xác nhận trên iPhone.
+**Lỗi đang theo dõi:** log 0.2.14 lúc 10:16:56 cho thấy PhotoKit lưu thành công, STORE chuyển 1 → 2/3, daemon nhận yêu cầu preview nhưng không có dòng trả lời trong hơn 8 giây. Ảnh 1 mất 1.658 giây để nhận JPEG. Chưa đủ dữ liệu để phân biệt khóa file, giải mã chậm hay daemon dừng.
+
+**Bản 0.2.16:** nếu ảnh chưa có JPEG, daemon trả `preparing` thay vì giải mã ngay trong yêu cầu IPC. Một hàng đợi nền chuẩn bị JPEG, không chạy trùng cùng ID. Khi còn luồng video, tweak giữ khung cũ và thử lại sau khoảng 200 ms. Khi ảnh sẵn sàng, daemon gửi thông báo làm mới. Không tăng cursor khi thử lại. Log cần tìm: `[JPEG] image lock unavailable` hoặc `normalization lock unavailable` (chưa lấy được khóa), `decode + encode JPEG`, `write JPEG`, `ready`, rồi `[DAEMON] preview reply JPEG`. Nếu thử lại, dùng ảnh mới chưa mở trình chỉnh sửa. Chưa kiểm thử trên iPhone.
+
+## Chọn gói cài đặt
+
+[GitHub Actions](https://github.com/vinguoianhyeulaem-droid/vcam-ios/actions) chạy hai job độc lập khi push hoặc chạy thủ công. Tải artifact đúng môi trường, giải nén và chỉ cài **một** DEB. Hai gói dùng cùng package ID.
+
+| Môi trường | Artifact | Architecture của DEB |
+|---|---|---|
+| Rootless thông thường | `VCAM-iOS-rootless` | `iphoneos-arm64` |
+| RootHide | `VCAM-iOS-roothide-arm64e` | `iphoneos-arm64e` |
+
+Job RootHide dùng [Theos của RootHide](https://github.com/roothide/theos) và [script chuẩn bị](scripts/prepare-roothide.sh) để tạo bản sao riêng cho scheme `roothide`. Theo [quy ước đường dẫn RootHide](https://github.com/roothide/Developer/blob/main/roothide.md), script và plist dùng đường dẫn theo jbroot; thư mục dữ liệu iOS dùng tiền tố `/rootfs` khi truy cập từ bootstrap. Bản rootless vẫn dùng `/var/jb`. Cả hai job kiểm tra kiến trúc DEB và từng binary trước khi upload.
+
+**Lịch sử:** trên 0.2.13, VCAM hiện 3/3 nhưng target đứng ở ảnh 2. Bản 0.2.14 tách hàng đợi báo lưu và bổ sung kiểm tra sau 350 ms và 1 giây.
 
 **Đọc log 0.2.14:** `frameSaved sent` chỉ báo gửi, không xác nhận đổi ảnh. Sau `[STORE]` tìm `[DAEMON] preview request after save` → `preview reply` (số ảnh, byte, thời gian) → `[TWEAK] preview JPEG ... received` → `preview ready` → `preview → video delegate`.
 
@@ -49,12 +64,14 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [GitHub Actions](https://github.com/vinguoianhyeulaem-droid/vcam-ios/actions) → chọn đúng commit → tải artifact `VCAM-iOS-rootless` nếu build thành công. [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh build 0.2.14 trên iPhone.
+- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Đã kiểm tra bước chuẩn bị layout RootHide trên Windows; chưa xác minh build 0.2.16 trên macOS hoặc cài trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.16 | Chuẩn bị JPEG nền, tránh chờ khóa khi tải preview, ghi log các bước và kiểm thử tranh chấp khóa. |
+| 24/12/2026 | 0.2.15 | Thêm job RootHide arm64e song song với rootless arm64, kiểm tra DEB và kiến trúc Mach-O. |
 | 24/12/2026 | 0.2.14 | Tách báo lưu khỏi hàng đợi preview, thêm log gửi/nhận JPEG và test hai lần lưu với ảnh chưa chuẩn hóa. |
 | 24/12/2026 | 0.2.13 | Nhật ký chuyển ảnh riêng cho tweak, daemon và giao diện VCAM; có làm mới, sao chép và xóa. |
 | 24/12/2026 | 0.2.12 | Thêm vào cuối giữ vị trí từng target, chỉ viền xanh ảnh được chọn; giữ preview trong lúc chờ khung thay thế. |

@@ -4,6 +4,9 @@
 #import "../shared/VCPreviewSignal.h"
 #import "../shared/VCImageIO.h"
 #include <stdlib.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static NSString *testRoot;
 static NSUInteger checks;
@@ -209,9 +212,19 @@ int main(void) {
         for(NSUInteger i=1;i<=2;i++){
             NSString *previousToken=current[@"token"];
             [VCTestStore frameSavedForBundle:@"camera.test" token:previousToken];
-            current=[VCTestStore previewForBundle:@"camera.test" knownToken:previousToken];
+            NSDictionary *cold=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:previousToken];
+            NSString *prepareID=cold[@"prepareID"];
+            Check([cold[@"retry"] boolValue] && prepareID.length && !cold[@"jpeg"],@"cold preview returns promptly without decoding");
+            Check(!Exists(prepareID,@".jpg"),@"IPC fast path did not write JPEG");
+            NSString *lockPath=[testRoot stringByAppendingPathComponent:@".jpeg-normalize.lock"];
+            int gate=open(lockPath.fileSystemRepresentation,O_CREAT|O_RDWR,0600);
+            Check(gate>=0 && flock(gate,LOCK_EX|LOCK_NB)==0,@"hold normalization gate");
+            Check(![VCTestStore preparePreviewID:prepareID progress:nil],@"worker yields on contention");
+            close(gate);
+            Check([VCTestStore preparePreviewID:prepareID progress:nil],@"worker creates JPEG after gate releases");
+            current=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:previousToken];
             Check([current[@"index"] isEqual:@(i)] && [current[@"jpeg"] length],@"cold preview after one-way save");
-            Check([[VCTestStore previewForBundle:@"camera.test" knownToken:current[@"token"]][@"unchanged"] boolValue],@"follow-up poll does not advance");
+            Check([[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:current[@"token"]][@"unchanged"] boolValue],@"follow-up poll does not advance");
         }
         Check([[VCTestStore previewForBundle:@"other.test" knownToken:nil][@"index"] isEqual:@0],@"other target stays at first");
         [[NSFileManager defaultManager] removeItemAtPath:testRoot error:nil];

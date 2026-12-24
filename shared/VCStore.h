@@ -22,4 +22,8 @@
 + (NSDictionary *)frameSavedForBundle:(NSString *)bundle token:(NSString *)token;
 // Read the next image without consuming its cursor. Return no JPEG when token matches.
 + (NSDictionary *)previewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken;
+// Daemon fast path: no image lock or decode. A cold miss returns prepareID
+// for the daemon worker, never a cursor update.
++ (NSDictionary *)cachedPreviewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken;
++ (BOOL)preparePreviewID:(NSString *)identifier progress:(void (^)(NSString *))progress;
 @end
