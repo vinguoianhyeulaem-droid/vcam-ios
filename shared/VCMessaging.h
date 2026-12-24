@@ -7,6 +7,7 @@
 - (void)runServerOnCurrentThread;
 - (void)registerForMessageName:(NSString *)name target:(id)target selector:(SEL)selector;
 - (NSDictionary *)sendMessageAndReceiveReplyName:(NSString *)name userInfo:(NSDictionary *)info;
+- (BOOL)sendMessageName:(NSString *)name userInfo:(NSDictionary *)info;
 @end
 
 #ifdef __cplusplus

@@ -499,7 +499,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (void)onResume:(NSNotification *)note { [self reloadLog]; }
 - (void)reloadLog {
     dispatch_async(self.worker,^{
-        NSString *text=[@"VCAM 0.2.13 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
+        NSString *text=[@"VCAM 0.2.14 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
         dispatch_async(dispatch_get_main_queue(),^{
             self.report.text=text;
             [self.report scrollRangeToVisible:NSMakeRange(text.length-1,1)];
@@ -536,7 +536,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.13";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.14";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;

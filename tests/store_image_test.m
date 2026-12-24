@@ -198,6 +198,22 @@ int main(void) {
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"multiple"]=@NO;s[@"images"]=@[single];}],@"single mode image");
         Check([VCTestStore setMultiple:YES currentIdentifier:single] && [[VCTestStore state][@"images"] isEqualToArray:@[single]],@"single image retained once at index zero");
         Check([VCTestStore setMultiple:NO currentIdentifier:nil] && !Exists(single,@".jpg"),@"clear single with no active ID");
+        // Reproduce the two PhotoKit saves without first opening images 2/3
+        // in the editor. A lost acknowledgement must not require a second save.
+        Check([VCTestStore setMultiple:YES currentIdentifier:nil] &&
+              [VCTestStore commitImportedFiles:@[Stage(large),Stage(large),Stage(large)] append:NO],@"cold preview sequence");
+        Check([VCTestStore update:^(NSMutableDictionary *s){
+            s[@"enabled"]=@YES;s[@"advanceAfterCapture"]=@YES;s[@"targets"]=@[@"camera.test",@"other.test"];
+        }],@"two selected targets");
+        NSDictionary *current=[VCTestStore previewForBundle:@"camera.test" knownToken:nil];
+        for(NSUInteger i=1;i<=2;i++){
+            NSString *previousToken=current[@"token"];
+            [VCTestStore frameSavedForBundle:@"camera.test" token:previousToken];
+            current=[VCTestStore previewForBundle:@"camera.test" knownToken:previousToken];
+            Check([current[@"index"] isEqual:@(i)] && [current[@"jpeg"] length],@"cold preview after one-way save");
+            Check([[VCTestStore previewForBundle:@"camera.test" knownToken:current[@"token"]][@"unchanged"] boolValue],@"follow-up poll does not advance");
+        }
+        Check([[VCTestStore previewForBundle:@"other.test" knownToken:nil][@"index"] isEqual:@0],@"other target stays at first");
         [[NSFileManager defaultManager] removeItemAtPath:testRoot error:nil];
         NSLog(@"PASS: %lu native storage/image assertions",(unsigned long)checks);
     }

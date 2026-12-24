@@ -1,8 +1,12 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 rootless · phiên bản 0.2.13 (build 13) · bản trước trên main: [71264bf](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/71264bf).**
+**Cập nhật 24/12/2026 · iOS 15 rootless · phiên bản 0.2.14 (build 14) · bản trước trên main: [2954570](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/2954570).**
 
-**Đang kiểm tra:** người dùng báo ảnh lại không tự chuyển. Bản 0.2.13 bổ sung nhật ký để xác định bước bị dừng, chưa kết luận nguyên nhân hoặc xác nhận hết lỗi trên iPhone.
+**Đang kiểm tra:** log 0.2.13 ngày 24/12 cho thấy hai lần lưu PhotoKit thành công, STORE chuyển 1 → 2 lúc 09:48:58 và 2 → 3 lúc 09:49:01. VCAM hiện 3/3 nhưng người dùng xác nhận **target đứng ở ảnh 2**, không phải hiện camera thật. Chưa thấy phản hồi tweak hoặc preview 3. Chưa biết do IPC, tải JPEG, dựng ảnh hay target dừng phiên. Bản 0.2.14 tách hàng đợi báo lưu, ưu tiên IPC một chiều khi có hỗ trợ và kiểm tra lại preview sau 350 ms. Chưa xác nhận trên iPhone.
+
+**Đọc log 0.2.14:** `frameSaved sent` chỉ báo gửi, không xác nhận đổi ảnh. Sau `[STORE]` tìm `[DAEMON] preview request after save` → `preview reply` (số ảnh, byte, thời gian) → `[TWEAK] preview JPEG ... received` → `preview ready` → `preview → video delegate`.
+
+Sau lần chụp thứ hai, giữ màn hình camera mở ít nhất 3 giây. Dòng `check +1s` so sánh ảnh đã lưu, ảnh đã dựng và ảnh chuyển vào delegate. Nếu vẫn dựng ảnh cũ, tweak yêu cầu lại JPEG một lần, không tăng cursor. Nếu ảnh mới đã dựng nhưng chưa chuyển cho delegate, xem `inputAge` và `deliveryAge` (giây từ khung đầu vào và khung gửi gần nhất). `pending=1` nghĩa là đã có yêu cầu preview đang chờ hoặc xử lý. Kiểm tra này không thể giải phóng một lời gọi IPC bị treo vĩnh viễn.
 
 ## Lấy nhật ký chuyển ảnh
 
@@ -45,12 +49,13 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [GitHub Actions](https://github.com/vinguoianhyeulaem-droid/vcam-ios/actions) → chọn đúng commit → tải artifact `VCAM-iOS-rootless` nếu build thành công. [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh build 0.2.13 trên iPhone.
+- **Build:** [GitHub Actions](https://github.com/vinguoianhyeulaem-droid/vcam-ios/actions) → chọn đúng commit → tải artifact `VCAM-iOS-rootless` nếu build thành công. [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh build 0.2.14 trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.14 | Tách báo lưu khỏi hàng đợi preview, thêm log gửi/nhận JPEG và test hai lần lưu với ảnh chưa chuẩn hóa. |
 | 24/12/2026 | 0.2.13 | Nhật ký chuyển ảnh riêng cho tweak, daemon và giao diện VCAM; có làm mới, sao chép và xóa. |
 | 24/12/2026 | 0.2.12 | Thêm vào cuối giữ vị trí từng target, chỉ viền xanh ảnh được chọn; giữ preview trong lúc chờ khung thay thế. |
 | 24/12/2026 | `23895bd` | Bổ sung nhận diện lưu ảnh PhotoKit; thêm ảnh chọn ảnh mới đầu tiên thay vì giữ ảnh cũ; hiện nút × đỏ. |
