@@ -1,6 +1,14 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.18 (build 18) · bản trước trên main: [acad0db](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/acad0db7d1765470f106c9651f57007c30c85eb6).**
+**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.19 (build 19) · bản trước trên main: [f522ac0](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/f522ac0630f5fe70687a1f1767d32136b29ee6c4).**
+
+**Log 0.2.18 lúc 16:10:** cả 3 JPEG đã sẵn sàng, vị trí vẫn 1/3. Không thấy sự kiện target. Bản cũ chỉ ghi khi đã có preview lưu sẵn và có thể chưa theo dõi PhotoKit trong chế độ chỉ thay lúc chụp. Không thể kết luận tweak chưa nạp từ log này.
+
+**Kiểm tra 0.2.19:** chọn target trước, xóa log rồi đóng hẳn và mở lại target, chụp và lưu một lần.
+
+1. Tìm `hooks installed` hoặc `target active`. Nếu cả hai đều thiếu, kiểm tra target đã chọn, phiên bản tweak đã nạp và kết nối daemon.
+2. `live video → delegate` xác nhận đã gửi video thật trong chế độ chỉ thay khi chụp. Đây không phải tín hiệu nhấn chụp.
+3. Tìm `capture request` hoặc `still capture request` cho ảnh tĩnh, `shutter snapshot: ready` cho app lấy frame có tích hợp. Nếu chỉ thấy `PhotoKit saved without still token` mà không có yêu cầu chụp, kiểm tra đoạn xử lý nút chụp bên dưới. Log PhotoKit này chỉ để đối chiếu, không tự chuyển ảnh. Với app đã tích hợp, cần có thêm `frameSaved` sau khi lưu.
 
 ## Chỉ thay ảnh khi chụp
 
@@ -83,12 +91,13 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.18 trên iPhone.
+- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.19 trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.19 | Bổ sung log nạp tweak, mở target, video thật và lưu PhotoKit khi chưa có token ảnh tĩnh. |
 | 24/12/2026 | 0.2.18 | Thêm chế độ chỉ thay lúc chụp, API lấy JPEG trước khi đóng dấu và xác nhận sau lưu. Sửa kích thước ô khi lưới tạm thời quá hẹp. |
 | 24/12/2026 | 0.2.17 | Tạo JPEG trong VCAM trước khi nhập, bổ sung JPEG thiếu cho ảnh cũ và ghi PID daemon. |
 | 24/12/2026 | 0.2.16 | Chuẩn bị JPEG nền, tránh chờ khóa khi tải preview, ghi log các bước và kiểm thử tranh chấp khóa. |

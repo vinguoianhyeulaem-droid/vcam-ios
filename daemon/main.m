@@ -69,7 +69,7 @@
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        [VCStore logTransition:[NSString stringWithFormat:@"[DAEMON] 0.2.18 start pid=%d",NSProcessInfo.processInfo.processIdentifier]];
+        [VCStore logTransition:[NSString stringWithFormat:@"[DAEMON] 0.2.19 start pid=%d",NSProcessInfo.processInfo.processIdentifier]];
         VCServer *server = [VCServer new];
         server.awaitingPreview = [NSMutableSet set];
         CPDistributedMessagingCenter *center = VCCreateMessagingCenter(@"com.example.vcamios.ipc");
