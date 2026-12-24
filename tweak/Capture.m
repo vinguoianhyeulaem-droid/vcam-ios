@@ -96,12 +96,13 @@ static void VCTrace(NSString *event) {
     });
 }
 
-static BOOL VCEnabled(void) {
+static BOOL VCReadStatus(BOOL *layerEnabled) {
     if (!center || !bundle.length) return NO;
     @try {
         @synchronized (center) {
             NSDictionary *r = [center sendMessageAndReceiveReplyName:@"status" userInfo:@{@"bundle": bundle}];
             if (![r isKindOfClass:NSDictionary.class]) return NO;
+            if (layerEnabled) *layerEnabled = [r[@"previewLayerEnabled"] boolValue];
             return [r[@"selected"] boolValue] && [r[@"enabled"] boolValue] && [r[@"count"] unsignedIntegerValue] > 0;
         }
     } @catch (NSException *e) {
@@ -109,6 +110,8 @@ static BOOL VCEnabled(void) {
         return NO;
     }
 }
+
+static BOOL VCEnabled(void) { return VCReadStatus(NULL); }
 
 static NSData *VCNext(void) {
     if (!center || !bundle.length) return nil;
@@ -487,13 +490,20 @@ static void VCVideoSetOrigIMP(Class cls, SEL sel, IMP imp) {
 
 // The video callback never waits on the daemon, disk, or image rendering.
 // Queue owns JPEG/token; the short lock protects only shared pixel/spec and scheduling.
-static NSDictionary *VCPreviewReply(NSString *knownToken) {
+static NSDictionary *VCPreviewReply(NSString *knownToken, BOOL layer) {
     if (!center || !bundle.length) return nil;
     @try {
         NSMutableDictionary *request = [@{@"bundle": bundle} mutableCopy];
+        if (layer) request[@"layer"] = @YES;
         if (knownToken.length) request[@"token"] = knownToken;
+        NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
         @synchronized (center) {
+            NSTimeInterval acquired = NSProcessInfo.processInfo.systemUptime;
             NSDictionary *reply = [center sendMessageAndReceiveReplyName:@"preview" userInfo:request];
+            NSTimeInterval done = NSProcessInfo.processInfo.systemUptime;
+            if ([reply isKindOfClass:NSDictionary.class] && (reply[@"jpeg"] || done-start > 0.5))
+                VCTrace([NSString stringWithFormat:@"%@ timing · lock=%.0fms IPC=%.0fms",
+                    layer ? @"PreviewLayer" : @"preview",(acquired-start)*1000,(done-acquired)*1000]);
             return [reply isKindOfClass:NSDictionary.class] ? reply : nil;
         }
     } @catch (NSException *e) {
@@ -504,6 +514,26 @@ static NSDictionary *VCPreviewReply(NSString *knownToken) {
 
 static void VCQueuePreviewRefreshLocked(NSTimeInterval now);
 
+// Start the cold read when the host sets its delegate, before it delivers a
+// frame. Never render this speculative read until the daemon confirms its token.
+static void VCWarmVideoCache(void) {
+    dispatch_async(VCVideoCacheQueue, ^{
+        if (VCCachedVideoJPEG.length) return;
+        os_unfair_lock_lock(&VCPreviewLock);
+        BOOL pending = VCPreviewRefreshQueued;
+        os_unfair_lock_unlock(&VCPreviewLock);
+        if (pending) return;
+        NSDictionary *reply = VCPreviewReply(nil, NO);
+        NSData *jpeg = reply[@"jpeg"];
+        NSString *token = reply[@"token"];
+        if (![jpeg isKindOfClass:NSData.class] || !jpeg.length || jpeg.length > 8*1024*1024 ||
+            ![token isKindOfClass:NSString.class] || !token.length) return;
+        VCCachedVideoJPEG = jpeg;
+        VCCachedVideoToken = token;
+        VCTrace([NSString stringWithFormat:@"preview prefetched · image=%lu",(unsigned long)[reply[@"index"] unsignedIntegerValue]+1]);
+    });
+}
+
 static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt) {
     @autoreleasepool {
         NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
@@ -511,7 +541,7 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
         BOOL full = VCRequestFullPreview;
         VCRequestFullPreview = NO;
         os_unfair_lock_unlock(&VCPreviewLock);
-        NSDictionary *reply = VCPreviewReply(full ? nil : VCCachedVideoToken);
+        NSDictionary *reply = VCPreviewReply(full ? nil : VCCachedVideoToken, NO);
         NSTimeInterval received = NSProcessInfo.processInfo.systemUptime;
         BOOL receivedJPEG = [reply[@"jpeg"] isKindOfClass:NSData.class] && [reply[@"jpeg"] length];
         if (receivedJPEG) {
@@ -817,6 +847,7 @@ static void (*origSetSampleBufferDelegate)(AVCaptureVideoDataOutput *, SEL, id<A
 static void VCSetSampleBufferDelegate(AVCaptureVideoDataOutput *self, SEL _cmd, id<AVCaptureVideoDataOutputSampleBufferDelegate> delegate, dispatch_queue_t queue) {
     VCInstallVideoDelegateHook(delegate);
     origSetSampleBufferDelegate(self, _cmd, delegate, queue);
+    if (delegate && queue) VCWarmVideoCache();
 }
 
 // Video snapshot clients may stamp a frame and save it via PhotoKit without
@@ -1001,7 +1032,7 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        VCTrace(@"0.2.22 · hooks installed");
-        NSLog(@"[VCAM_IOS] v0.2.22 photo + live preview hooks installed %@", bundle);
+        VCTrace(@"0.2.24 · hooks installed");
+        NSLog(@"[VCAM_IOS] v0.2.24 photo + live preview hooks installed %@", bundle);
     }
 }

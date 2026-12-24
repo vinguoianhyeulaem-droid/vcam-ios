@@ -29,6 +29,41 @@
     return [[self directory] stringByAppendingPathComponent:@"state.plist"];
 }
 
+// Project one selection for every target without destroying the multi-image
+// sequence. Also handles upgrades with the 0.2.23 flag already enabled.
++ (void)applyLayerMode:(NSMutableDictionary *)s {
+    NSDictionary *saved = s[@"beforePreviewLayer"];
+    if ([s[@"previewLayerEnabled"] boolValue]) {
+        if (!saved) {
+            NSMutableDictionary *previous = [NSMutableDictionary dictionary];
+            for (NSString *key in @[@"multiple", @"advanceAfterCapture"])
+                if (s[key]) previous[key] = s[key];
+            if ([s[@"images"] count] > 1 || ([s[@"multiple"] boolValue] && [s[@"images"] count])) {
+                for (NSString *key in @[@"images", @"start", @"cursors", @"lastAdvancedBundle"])
+                    if (s[key]) previous[key] = s[key];
+                NSString *selected = [self selectedImageInState:s];
+                s[@"images"] = selected ? @[selected] : @[];
+            }
+            s[@"beforePreviewLayer"] = previous;
+        }
+        s[@"multiple"] = @NO;
+        s[@"advanceAfterCapture"] = @NO;
+        s[@"start"] = @0;
+        s[@"cursors"] = @{};
+        [s removeObjectForKey:@"lastAdvancedBundle"];
+    } else if (saved) {
+        [s removeObjectForKey:@"advanceAfterCapture"];
+        [s removeObjectForKey:@"multiple"];
+        [s addEntriesFromDictionary:saved];
+        [s removeObjectForKey:@"beforePreviewLayer"];
+    }
+}
+
++ (NSArray *)retainedIDs:(NSDictionary *)state {
+    NSArray *active = state[@"images"] ?: @[];
+    return [active arrayByAddingObjectsFromArray:state[@"beforePreviewLayer"][@"images"] ?: @[]];
+}
+
 + (NSMutableDictionary *)read {
     NSMutableDictionary *s = [[NSDictionary dictionaryWithContentsOfFile:[self path]] mutableCopy];
     if (!s) {
@@ -42,6 +77,7 @@
     }
     // Ignore the retired 0.2.18–19 preference even before the next state write.
     [s removeObjectForKey:@"captureOnly"];
+    [self applyLayerMode:s];
     return s;
 }
 
@@ -87,6 +123,7 @@
         [s[@"enabled"] boolValue] ? @"BẬT" : @"TẮT",
         !s[@"advanceAfterCapture"] || [s[@"advanceAfterCapture"] boolValue] ? @"BẬT" : @"TẮT",
         selected ? (unsigned long)[ids indexOfObject:selected]+1 : 0UL, (unsigned long)ids.count];
+    [report appendString:[s[@"previewLayerEnabled"] boolValue] ? @"PreviewLayer BẬT\n" : @"PreviewLayer TẮT\n"];
     if (![s[@"targets"] count]) [report appendString:@"Chưa chọn app target\n"];
     for (NSString *target in s[@"targets"]) {
         NSNumber *cursor = s[@"cursors"][target] ?: s[@"start"];
@@ -205,13 +242,15 @@
     BOOL ok = NO;
     @try {
         NSMutableDictionary *s = [self read];
-        NSArray *before = [s[@"images"] copy] ?: @[];
+        NSArray *before = [self retainedIDs:s];
         block(s);
+        [self applyLayerMode:s];
+        if ([s[@"previewLayerEnabled"] boolValue] && [s[@"images"] count] > 1) return NO;
         if (![s[@"cursors"] count]) [s removeObjectForKey:@"lastAdvancedBundle"];
         ok = [s writeToFile:[self path] atomically:YES];
         // Only delete IDs removed by this transaction; never delete another import's files.
         if (ok) {
-            [self removeOldImages:before keeping:s[@"images"]];
+            [self removeOldImages:before keeping:[self retainedIDs:s]];
         }
     } @finally {
         flock(fd, LOCK_UN);
@@ -223,6 +262,7 @@
 
 + (BOOL)setMultiple:(BOOL)multiple currentIdentifier:(NSString *)identifier {
     return [self update:^(NSMutableDictionary *s) {
+        if ([s[@"previewLayerEnabled"] boolValue]) return;
         s[@"multiple"] = @(multiple);
         NSMutableArray *images = multiple ? ([s[@"images"] mutableCopy] ?: [NSMutableArray array]) : [NSMutableArray array];
         if (multiple && identifier && [images containsObject:identifier]) {
@@ -254,9 +294,10 @@
     NSMutableArray *promoted = [NSMutableArray array];
     @try {
         NSMutableDictionary *s = [self read];
+        if ([s[@"previewLayerEnabled"] boolValue] && (append || entries.count != 1)) return NO;
         NSArray *before = [s[@"images"] copy] ?: @[];
         NSMutableArray *list = append ? [before mutableCopy] : [NSMutableArray array];
-        NSMutableSet *seen = [NSMutableSet setWithArray:before];
+        NSMutableSet *seen = [NSMutableSet setWithArray:[self retainedIDs:s]];
         for (NSDictionary *entry in entries) {
             NSString *identifier = entry[@"id"], *path = entry[@"path"];
             if (![self validID:identifier] || ![path isKindOfClass:NSString.class] || [seen containsObject:identifier]) {
@@ -295,7 +336,7 @@
         }
         ok = [s writeToFile:[self path] atomically:YES];
         if (ok) {
-            [self removeOldImages:before keeping:list];
+            [self removeOldImages:before keeping:[self retainedIDs:s]];
         }
     } @finally {
         if (!ok) {
@@ -449,13 +490,14 @@
 }
 
 // Short snapshot only. Never hold state.lock while normalizing a preview.
-+ (NSDictionary *)previewSelectionForBundle:(NSString *)bundle {
++ (NSDictionary *)previewSelectionForBundle:(NSString *)bundle layer:(BOOL)layer {
     int fd = [self stateLockWithFlags:LOCK_SH | LOCK_NB];
     if (fd < 0) return @{@"available": @NO, @"retry": @YES, @"error": @"store-lock"};
     @try {
         NSDictionary *s = [self read];
         NSArray *ids = s[@"images"];
-        if (![bundle isKindOfClass:NSString.class] || ![s[@"enabled"] boolValue] || ![s[@"targets"] containsObject:bundle] || !ids.count)
+        if ((layer && ![s[@"previewLayerEnabled"] boolValue]) || ![bundle isKindOfClass:NSString.class] ||
+            ![s[@"enabled"] boolValue] || ![s[@"targets"] containsObject:bundle] || !ids.count)
             return @{@"available": @NO, @"error": @"disabled-or-unselected"};
         NSNumber *saved = s[@"cursors"][bundle];
         NSUInteger index = VCSequenceIndex(ids.count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
@@ -467,7 +509,11 @@
 }
 
 + (NSDictionary *)cachedPreviewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken {
-    NSDictionary *selection = [self previewSelectionForBundle:bundle];
+    return [self cachedPreviewForBundle:bundle knownToken:knownToken layer:NO];
+}
+
++ (NSDictionary *)cachedPreviewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken layer:(BOOL)layer {
+    NSDictionary *selection = [self previewSelectionForBundle:bundle layer:layer];
     if (![selection[@"available"] boolValue]) return selection;
     NSString *identifier = selection[@"id"], *token = selection[@"token"];
     if ([knownToken isEqualToString:token])
@@ -478,7 +524,7 @@
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
     if (!data.length)
         return @{@"available":@NO, @"retry":@YES, @"error":@"preparing", @"prepareID":identifier, @"index":selection[@"index"]};
-    NSDictionary *latest = [self previewSelectionForBundle:bundle];
+    NSDictionary *latest = [self previewSelectionForBundle:bundle layer:layer];
     if (![latest[@"available"] boolValue]) return latest;
     if (![token isEqualToString:latest[@"token"]])
         return @{@"available":@NO, @"retry":@YES, @"error":@"selection-changed"};
@@ -491,13 +537,13 @@
     // preparation must not pair old bytes with a newer token.
     for (NSUInteger attempt = 0; attempt < 2; attempt++) {
         @autoreleasepool {
-            NSDictionary *selection = [self previewSelectionForBundle:bundle];
+            NSDictionary *selection = [self previewSelectionForBundle:bundle layer:NO];
             if (![selection[@"available"] boolValue]) return selection;
             NSString *identifier = selection[@"id"], *token = selection[@"token"];
             if ([knownToken isEqualToString:token]) return @{@"available": @YES, @"unchanged": @YES, @"token": token};
             NSString *loadedToken = nil;
             NSData *data = [self dataForID:identifier token:&loadedToken];
-            NSDictionary *latest = [self previewSelectionForBundle:bundle];
+            NSDictionary *latest = [self previewSelectionForBundle:bundle layer:NO];
             if (![latest[@"available"] boolValue]) return latest;
             if (![identifier isEqualToString:latest[@"id"]] || ![loadedToken isEqualToString:latest[@"token"]]) {
                 if (!data.length && [identifier isEqualToString:latest[@"id"]] && [token isEqualToString:latest[@"token"]])

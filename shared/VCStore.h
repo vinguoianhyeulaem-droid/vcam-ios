@@ -27,5 +27,6 @@
 // Daemon fast path: no image lock or decode. A cold miss returns prepareID
 // so the caller can report a missing app-generated JPEG without advancing.
 + (NSDictionary *)cachedPreviewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken;
++ (NSDictionary *)cachedPreviewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken layer:(BOOL)layer;
 + (BOOL)preparePreviewID:(NSString *)identifier progress:(void (^)(NSString *))progress;
 @end

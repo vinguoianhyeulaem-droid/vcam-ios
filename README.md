@@ -1,8 +1,26 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.22 (build 22) · bản trước trên main: [d22eb6f](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/d22eb6f65bfc1fc15798573fb642b445bc40ccfb).**
+**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.24 (build 24) · bản trước trên main: [a6a284b](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/a6a284b8df5ea2c29576a7e381da0141b68aabc9).**
+
+## PreviewLayer đơn ảnh (0.2.24)
+
+Bật **☰ → Bật PreviewLayer** để dùng một ảnh cố định cho các target đã chọn. VCAM ẩn hai dòng **Chọn nhiều ảnh** và **Tự chuyển ảnh sau khi chụp**, chỉ cho chọn một ảnh mỗi lần. Chụp hoặc lưu không làm chuyển ảnh.
+
+Nếu đang có bộ nhiều ảnh, VCAM dùng ảnh viền xanh và giữ lại danh sách cùng vị trí từng target. Ảnh nhập thay thế trong PreviewLayer là ảnh tạm, không ghi đè bộ cũ. Tắt PreviewLayer để khôi phục bộ cũ và các công tắc. Nếu ban đầu không có bộ ảnh, tiếp tục dùng ảnh vừa chọn.
+
+**☰ → Bật PreviewLayer / Tắt PreviewLayer**. Mặc định tắt, lưu chung cho các target đã chọn. Với target chỉ dùng VideoDataOutput như lần thử bên dưới, nên để tắt. Khi bật, [VCPreviewLayer.h](tweak/VCPreviewLayer.h) chỉ thêm lớp ảnh khi có kết nối PreviewLayer hoạt động và JPEG hợp lệ. Hook bố trí lại ảnh theo kích thước, kiểu co giãn và chế độ phản chiếu của layer. Tắt sẽ gỡ lớp ảnh; hook đã nạp chỉ gọi xử lý gốc khi không còn lớp ảnh.
+
+Đây là lớp hiển thị, không sửa dữ liệu ảnh chụp hoặc tự tăng vị trí. Các đường chụp và VideoDataOutput vẫn xử lý như trước. Khi app dùng cả hai, chúng đọc cùng vị trí; không suy ra ảnh lưu từ nội dung màn hình.
+
+**Kiểm tra trên máy:** chọn ảnh 2/3 rồi bật PreviewLayer. Xác nhận chỉ hiện ảnh 2 ở dạng đơn, lưu hai lần vẫn giữ ảnh đó. Thay ảnh, mở lại VCAM rồi tắt PreviewLayer: bộ ba ảnh và viền ở ảnh 2 phải trở lại. Với target có `active layer=1`, tìm `PreviewLayer ready` và kiểm tra khi xoay máy, đảo camera.
+
+**Đo lúc mở camera:** tweak bắt đầu lấy JPEG khi app đăng ký delegate video và xác nhận lại token trước khi dựng frame. Daemon ghi nhật ký trên hàng đợi riêng. So sánh vài lần mở mới: `preview timing` báo `lock` (chờ khóa phía tweak) và `IPC` (gửi, chờ và nhận phản hồi). `preview prefetched` cho biết đã lấy trước JPEG. Đo đến `preview → video delegate`, không chỉ nhìn thời gian daemon trả lời. Chưa đo lại trên iPhone.
 
 ## Nhận diện đường preview (0.2.22)
+
+**Kiểm thử 24/12, 18:30–18:31:** cả hai lần đo trên target camera đều thấy `layer=0 data=1`. Hai lần lưu chuyển 1 → 2 → 3, đều có `new frame delivered`. Sau khi tweak nạp lại, vị trí vẫn là ảnh 3. Chưa có lý do thêm hook PreviewLayer cho luồng này.
+
+**Cần theo dõi:** khi chưa có cache, tweak nhận JPEG sau 6.016 ms (khoảng 6 giây), trong khi daemon ghi 368 ms. Hai lần chuyển trong phiên chỉ mất 181 ms và 140 ms để nhận JPEG. Chưa xác định phần thời gian chờ còn lại; nếu lặp lại, đo riêng thời gian chờ khóa IPC và thời gian gửi/nhận.
 
 Bật VCAM, chọn target có ảnh, xóa nhật ký rồi đóng hẳn và mở lại target. Mở camera ít nhất 2 giây, thử đảo camera rồi vào **☰ → Nhật ký chuyển ảnh** tìm `preview routes`. Ví dụ:
 
@@ -10,7 +28,7 @@ Bật VCAM, chọn target có ảnh, xóa nhật ký rồi đóng hẳn và mở
 
 Hai số đầu là số kết nối của từng loại trong phiên camera. Hai số sau là số kết nối đang bật và hoạt động tại thời điểm kiểm tra. Ví dụ trên có cả hai đường, không khẳng định app đang hiển thị đường nào. Nếu cả hai bằng 0, chưa thấy kết nối tương ứng tại thời điểm đọc. Không có dòng log khác với kết quả 0/0.
 
-Tweak đọc cấu hình khi mở phiên, sau khi đổi cấu hình và kiểm tra lại sau khoảng 1 giây. Chỉ ghi khi có kết quả mới trong phiên, không ghi từng frame. Lớp gắn muộn hơn có thể chưa được ghi nhận cho đến lần kiểm tra tiếp theo. Không can thiệp vào nội dung của PreviewLayer.
+Tweak đọc cấu hình khi mở phiên, sau khi đổi cấu hình và kiểm tra lại sau khoảng 1 giây. Chỉ ghi khi có kết quả mới trong phiên, không ghi từng frame. Lớp gắn muộn hơn có thể chưa được ghi nhận cho đến lần kiểm tra tiếp theo.
 
 ## Giao diện VCAM
 
@@ -81,12 +99,14 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.22 trên iPhone.
+- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.24 trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.24 | PreviewLayer chỉ dùng một ảnh, ẩn hai tùy chọn và khôi phục bộ ảnh cũ khi tắt. |
+| 24/12/2026 | 0.2.23 | PreviewLayer tùy chọn, tải trước JPEG, ghi log nền và đo thời gian chờ khóa/IPC. |
 | 24/12/2026 | 0.2.22 | Ghi số kết nối PreviewLayer và VideoDataOutput trong Nhật ký chuyển ảnh. |
 | 24/12/2026 | 0.2.21 | Thêm menu giao diện sáng, tối, theo điện thoại và lưu lựa chọn. |
 | 24/12/2026 | 0.2.20 | Bỏ chế độ chỉ thay lúc chụp. Đổi popup trước/sau thành nhãn nổi trong phiên camera. |

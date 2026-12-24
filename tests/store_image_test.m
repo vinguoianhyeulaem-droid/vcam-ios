@@ -236,9 +236,31 @@ int main(void) {
             Check(Exists(pair[@"id"],@".source") && Exists(pair[@"id"],@".jpg"),@"both files promoted");
         NSDictionary *initial=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil];
         Check([initial[@"jpeg"] length] && [initial[@"index"] isEqual:@0],@"first preview is warm");
+        Check(![VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil layer:YES][@"jpeg"],@"layer preview defaults off");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"previewLayerEnabled"]=@YES;}],@"enable layer preview");
+        NSDictionary *layerReply=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil layer:YES];
+        Check([layerReply[@"jpeg"] isEqual:initial[@"jpeg"]] && [layerReply[@"token"] isEqual:initial[@"token"]],@"both routes share selection");
+        Check(![VCTestStore cachedPreviewForBundle:@"unselected" knownToken:nil layer:YES][@"jpeg"],@"layer respects target filter");
+        Check([[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:initial[@"token"] layer:YES][@"unchanged"] boolValue],@"layer polls do not consume images");
+        NSDictionary *singleLayer=[VCTestStore state];
+        Check([singleLayer[@"images"] count]==1 && ![singleLayer[@"multiple"] boolValue] &&
+              ![singleLayer[@"advanceAfterCapture"] boolValue],@"layer forces one image and disables advance");
+        Check(![[VCTestStore frameSavedForBundle:@"camera.test" token:initial[@"token"]][@"advanced"] boolValue] &&
+              [[VCTestStore nextForBundle:@"camera.test"][@"index"] isEqual:@0],@"video and still stay on same image");
+        Check(![VCTestStore commitImportedFiles:@[Stage(large)] append:YES] &&
+              ![VCTestStore commitImportedFiles:@[Stage(large),Stage(large)] append:NO],@"layer rejects append and multi import");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"previewLayerEnabled"]=@NO;}],@"restore original mode");
+        Check([[VCTestStore state][@"multiple"] boolValue] && [[VCTestStore state][@"advanceAfterCapture"] boolValue],@"restore switches");
         [VCTestStore frameSavedForBundle:@"camera.test" token:initial[@"token"]];
         NSDictionary *afterSave=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:initial[@"token"]];
         Check([afterSave[@"jpeg"] length] && [afterSave[@"index"] isEqual:@1] && !afterSave[@"retry"],@"next preview immediately available");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"previewLayerEnabled"]=@YES;}],@"enable on second image");
+        Check([[VCTestStore cachedPreviewForBundle:@"other.test" knownToken:nil layer:YES][@"token"] isEqual:afterSave[@"token"]],@"all targets use highlighted image");
+        NSDictionary *replacement=[VCTestStore prepareImportEntry:Stage(large)];
+        Check(replacement && [VCTestStore commitImportedFiles:@[replacement] append:NO] &&
+              Exists(pairA[@"id"],@".jpg") && Exists(pairB[@"id"],@".jpg"),@"replacement preserves parked files");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"previewLayerEnabled"]=@NO;}],@"disable layer preview");
+        Check(VCPreviewActionForReply([VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:afterSave[@"token"] layer:YES],NO)==VCPreviewClear,@"disable removes overlay even if token unchanged");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"captureOnly"]=@YES;}],@"simulate old capture-only preference");
         NSDictionary *upgraded=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil];
         Check(![VCTestStore state][@"captureOnly"] && [upgraded[@"jpeg"] length] &&

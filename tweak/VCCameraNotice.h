@@ -7,7 +7,8 @@
 #import <objc/runtime.h>
 #import <substrate.h>
 
-static BOOL VCEnabled(void); // định nghĩa trong Capture.m
+static BOOL VCReadStatus(BOOL *layerEnabled);
+static NSDictionary *VCPreviewReply(NSString *knownToken, BOOL layer);
 static void VCTrace(NSString *event);
 
 // Camera state is confined to VCCameraWorkQueue; UI state to the main queue.
@@ -24,6 +25,8 @@ static dispatch_queue_t VCCameraWorkQueue(void) {
     });
     return queue;
 }
+
+#import "VCPreviewLayer.h"
 
 // Camera video mà connection đang dùng (nil nếu không xác định được).
 static AVCaptureDevice *VCDeviceForConnection(AVCaptureConnection *connection) {
@@ -135,12 +138,14 @@ static void VCReportPreviewRoutes(AVCaptureSession *session) {
 static void VCUpdateBadge(AVCaptureDevice *device, BOOL refresh) {
     if (!refresh && device == VCReportedDevice) return;
     VCReportedDevice = device;
-    BOOL enabled = device && VCEnabled();
+    BOOL layerEnabled = NO;
+    BOOL enabled = device && VCReadStatus(&layerEnabled);
     NSString *title = enabled ? VCCameraTitle(device) : nil;
     AVCaptureSession *session = VCCurrentSession;
     if (session && enabled) VCReportPreviewRoutes(session);
     else if (session) [VCPreviewRoutes removeObjectForKey:session];
     dispatch_async(dispatch_get_main_queue(), ^{ VCSetCameraBadge(title); });
+    VCSetPreviewLayerSession(enabled && layerEnabled ? session : nil);
 }
 
 static void VCRefreshCameraBadge(void) {
@@ -216,6 +221,10 @@ static void VCCameraNoticeInstall(void) {
         }];
     }
     [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(NSNotification *note) { VCSetCameraBadge(nil); }];
+                usingBlock:^(NSNotification *note) {
+                    VCSetCameraBadge(nil);
+                    VCClearLayerOverlays();
+                    dispatch_async(VCCameraWorkQueue(), ^{ VCSetPreviewLayerSession(nil); });
+                }];
 }
 #endif

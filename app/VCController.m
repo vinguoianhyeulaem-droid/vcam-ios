@@ -445,6 +445,8 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 @property(nonatomic,strong) UISwitch *enabled;
 @property(nonatomic,strong) UISwitch *multiple;
 @property(nonatomic,strong) UISwitch *advanceAfterCapture;
+@property(nonatomic,strong) UIStackView *multipleRow;
+@property(nonatomic,strong) UIStackView *advanceRow;
 @property(nonatomic,strong) UIButton *target;
 
 @property(nonatomic,strong) UICollectionView *thumbs;
@@ -508,7 +510,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (void)onResume:(NSNotification *)note { [self reloadLog]; }
 - (void)reloadLog {
     dispatch_async(self.worker,^{
-        NSString *text=[@"VCAM 0.2.22 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
+        NSString *text=[@"VCAM 0.2.24 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
         dispatch_async(dispatch_get_main_queue(),^{
             self.report.text=text;
             [self.report scrollRangeToVisible:NSMakeRange(text.length-1,1)];
@@ -556,7 +558,7 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.22";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.24";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
@@ -587,9 +589,10 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
     self.imagePress.delegate=self;
     [self.thumbs addGestureRecognizer:self.imagePress];
     self.gridHeight=[self.thumbs.heightAnchor constraintEqualToConstant:0];self.gridHeight.active=YES;
+    self.multipleRow=[self row:@"Chọn nhiều ảnh" control:self.multiple];
+    self.advanceRow=[self row:@"Tự chuyển ảnh sau khi chụp" control:self.advanceAfterCapture];
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[[self row:@"Bật ứng dụng" control:self.enabled],
-        [self row:@"Chọn nhiều ảnh" control:self.multiple],
-        [self row:@"Tự chuyển ảnh sau khi chụp" control:self.advanceAfterCapture],self.target,self.status,self.thumbs]];
+        self.multipleRow,self.advanceRow,self.target,self.status,self.thumbs]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];[scroll addSubview:stack];
     self.gridScroll=scroll;
@@ -739,7 +742,8 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
         cell.picture.image=nil;
         cell.number.hidden=YES;
         cell.outlineColor=UIColor.separatorColor;
-        cell.accessibilityLabel=@"Thêm ảnh";
+        cell.addLabel.text=(!self.multiple.on && imageCount)?@"Thay ảnh":@"+ Thêm ảnh";
+        cell.accessibilityLabel=(!self.multiple.on && imageCount)?@"Thay ảnh":@"Thêm ảnh";
         [self applyDebug:cell identifier:nil];
         return cell;
     }
@@ -961,6 +965,9 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
 - (void)renderState:(NSDictionary *)state {
     self.showingImportGrid=NO;self.importItems=nil;self.importFailures=nil;
     self.stateSnapshot=state;NSArray<NSString *> *ids=state[@"images"] ?: @[];
+    BOOL layerEnabled=[state[@"previewLayerEnabled"] boolValue];
+    self.multipleRow.hidden=layerEnabled;
+    self.advanceRow.hidden=layerEnabled;
     self.enabled.on=[state[@"enabled"] boolValue];self.multiple.on=[state[@"multiple"] boolValue];
     self.advanceAfterCapture.on=state[@"advanceAfterCapture"] ? [state[@"advanceAfterCapture"] boolValue] : YES;
     [self.target setTitle:[NSString stringWithFormat:@"Chọn app target · %lu app",(unsigned long)[state[@"targets"] count]] forState:UIControlStateNormal];
@@ -976,6 +983,8 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
     [self updateBusyUI];
     self.status.text=selected?[NSString stringWithFormat:@"Đang chọn ảnh %lu/%lu · Chạm để mở menu",
         (unsigned long)[ids indexOfObject:selected]+1,(unsigned long)ids.count]:@"Chọn ảnh để bắt đầu";
+    if(layerEnabled && [state[@"beforePreviewLayer"][@"images"] count])
+        self.status.text=@"PreviewLayer · Một ảnh. Tắt để trở về bộ ảnh cũ.";
     [self.thumbs reloadData];[self layoutImageGrid];
     if(changed && self.multiple.on){
         [self.view layoutIfNeeded];
@@ -1333,6 +1342,10 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
 - (void)menu {
     if(self.busy){[self importReport];return;}UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tùy chọn" message:nil preferredStyle:UIAlertControllerStyleAlert];
     NSString *appearance=[@"Giao diện: " stringByAppendingString:VCAppearanceName([VCController savedAppearance])];
+    BOOL layerEnabled=[self.stateSnapshot[@"previewLayerEnabled"] boolValue];
+    [a addAction:[UIAlertAction actionWithTitle:layerEnabled?@"Tắt PreviewLayer":@"Bật PreviewLayer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        [self updateState:^(NSMutableDictionary *state){state[@"previewLayerEnabled"]=@(!layerEnabled);}];
+    }]];
     [a addAction:[UIAlertAction actionWithTitle:appearance style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         [self dismissViewControllerAnimated:YES completion:^{[self chooseAppearance];}];
     }]];
@@ -1342,10 +1355,10 @@ static NSString *VCAppearanceName(UIUserInterfaceStyle style) {
         [self.navigationController pushViewController:viewer animated:YES];
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Nhật ký nhập ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self importReport];}];}]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Nhập hoặc thay bộ ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self choose];}];}]];
+    [a addAction:[UIAlertAction actionWithTitle:layerEnabled?@"Chọn ảnh PreviewLayer":@"Nhập hoặc thay bộ ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self choose];}];}]];
     [a addAction:[UIAlertAction actionWithTitle:self.debugOverlay?@"Tắt log trên ảnh":@"Bật log trên ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){self.debugOverlay=!self.debugOverlay;[NSUserDefaults.standardUserDefaults setBool:self.debugOverlay forKey:@"VCDebugOverlay"];[self refreshDebugOverlays];}]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Bắt đầu lại từ ảnh 1" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self updateState:^(NSMutableDictionary *s){s[@"start"]=@0;s[@"cursors"]=@{};}];}]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Xóa toàn bộ ảnh" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
+    if(!layerEnabled)[a addAction:[UIAlertAction actionWithTitle:@"Bắt đầu lại từ ảnh 1" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self updateState:^(NSMutableDictionary *s){s[@"start"]=@0;s[@"cursors"]=@{};}];}]];
+    [a addAction:[UIAlertAction actionWithTitle:layerEnabled?@"Xóa ảnh PreviewLayer":@"Xóa toàn bộ ảnh" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
         [self updateState:^(NSMutableDictionary *s){s[@"images"]=@[];s[@"start"]=@0;s[@"cursors"]=@{};}];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
