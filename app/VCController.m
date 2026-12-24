@@ -327,8 +327,11 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         self.debugLabel.userInteractionEnabled=NO;self.debugLabel.translatesAutoresizingMaskIntoConstraints=NO;
         [self.debugButton addSubview:self.debugLabel];[self.contentView addSubview:self.debugButton];
         self.deleteButton=[UIButton buttonWithType:UIButtonTypeSystem];
-        [self.deleteButton setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
-        self.deleteButton.tintColor=UIColor.systemRedColor;
+        [self.deleteButton setTitle:@"×" forState:UIControlStateNormal];
+        self.deleteButton.titleLabel.font=[UIFont boldSystemFontOfSize:23];
+        [self.deleteButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        self.deleteButton.backgroundColor=UIColor.systemRedColor;
+        self.deleteButton.layer.cornerRadius=15;
         self.deleteButton.accessibilityLabel=@"Xóa ảnh";
         self.deleteButton.translatesAutoresizingMaskIntoConstraints=NO;
         [self.deleteButton addTarget:self action:@selector(deleteTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -336,10 +339,10 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         [NSLayoutConstraint activateConstraints:@[
             [self.addLabel.centerXAnchor constraintEqualToAnchor:self.contentView.centerXAnchor],
             [self.addLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
-            [self.deleteButton.topAnchor constraintEqualToAnchor:self.contentView.topAnchor],
-            [self.deleteButton.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor],
-            [self.deleteButton.widthAnchor constraintEqualToConstant:44],
-            [self.deleteButton.heightAnchor constraintEqualToConstant:44]]];
+            [self.deleteButton.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:5],
+            [self.deleteButton.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-5],
+            [self.deleteButton.widthAnchor constraintEqualToConstant:30],
+            [self.deleteButton.heightAnchor constraintEqualToConstant:30]]];
         [NSLayoutConstraint activateConstraints:@[
             [self.debugLabel.topAnchor constraintEqualToAnchor:self.debugButton.topAnchor constant:2],
             [self.debugLabel.bottomAnchor constraintEqualToAnchor:self.debugButton.bottomAnchor constant:-2],
@@ -623,7 +626,9 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     BOOL addTile=[self hasAddTile] && index==self.displayedIDs.count;
     cell.addLabel.hidden=!addTile;
     NSUInteger imageCount=self.displayedIDs.count;
-    cell.deleteButton.hidden=addTile || self.showingImportGrid || index>=imageCount;
+    cell.deleteButton.hidden=addTile || index>=imageCount;
+    cell.deleteButton.enabled=!self.showingImportGrid;
+    [cell.contentView bringSubviewToFront:cell.deleteButton];
     cell.onDeleteTap=nil;
     if(addTile){
         cell.identifier=nil;
@@ -970,10 +975,10 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
             [session record:[NSString stringWithFormat:@"commit %.1f ms saved=%lu/%lu",(NSProcessInfo.processInfo.systemUptime-committing)*1000,
                 (unsigned long)(saved?entries.count:0),(unsigned long)results.count]];
             [[NSFileManager defaultManager] removeItemAtPath:staging error:nil];
-            NSArray *allIDs=saved?([VCStore state][@"images"] ?: @[]):@[];
+            NSDictionary *committedState=[VCStore state];
             // First image only. The daemon and app use the same per-ID lock;
             // whichever gets it first generates exactly one derivative.
-            NSString *first=append && allIDs.count>entries.count ? nil : allIDs.firstObject;
+            NSString *first=saved ? entries.firstObject[@"id"] : nil;
             if(first && ![[VCStore imageURLForID:first].pathExtension isEqualToString:@"jpg"]){
                 NSBlockOperation *op=[NSBlockOperation blockOperationWithBlock:^{@autoreleasepool {
                     NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;
@@ -984,9 +989,18 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                 [self.prepareQueue addOperation:op];
             }
             dispatch_async(dispatch_get_main_queue(),^{
-                session.finished=YES;self.busy=NO;if(saved && !append)self.activeID=entries.firstObject[@"id"];
-                [session record:@"batch finished; controls enabled; final refresh scheduled"];
-                [self refresh];
+                if(self.importSession!=session)return;
+                session.finished=YES;self.busy=NO;
+                ++self.refreshGeneration;
+                [self renderState:committedState];
+                [session record:@"batch finished; committed grid rendered"];
+                // Catch a target capture between the snapshot and main-thread handoff.
+                dispatch_async(self.worker,^{
+                    NSDictionary *latest=[VCStore state];
+                    if(![latest isEqual:committedState])dispatch_async(dispatch_get_main_queue(),^{
+                        if(!self.busy && !self.movingImage)[self refresh];
+                    });
+                });
                 // Success is shown inline; avoid a modal alert interrupting six quick thumbnails.
                 if(!saved || entries.count!=results.count){
                     PHAuthorizationStatus auth=[PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];

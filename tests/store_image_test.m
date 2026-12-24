@@ -77,12 +77,12 @@ int main(void) {
             s[@"enabled"]=@YES;s[@"targets"]=@[@"test.target"];s[@"start"]=@1;s[@"cursors"]=@{@"test.target":@0};
         }],@"existing selection before append");
         NSDictionary *oldPreview=[VCTestStore previewForBundle:@"test.target" knownToken:nil];
+        Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:ids[0]],@"legacy cursor zero overrides start");
         Check([VCTestStore commitImportedFiles:@[third] append:YES],@"append");
         NSDictionary *appended=[VCTestStore state];
         Check([appended[@"images"] isEqualToArray:[ids arrayByAddingObject:third[@"id"]]],@"append preserves old positions");
-        Check([appended[@"start"] isEqual:@1] && [appended[@"cursors"][@"test.target"] isEqual:@0],@"append preserves start and cursor");
-        Check([[VCTestStore selectedImageInState:appended] isEqual:ids[0]],@"legacy cursor zero overrides start");
-        Check([[VCTestStore previewForBundle:@"test.target" knownToken:oldPreview[@"token"]][@"unchanged"] boolValue],@"first preview survives append");
+        Check([appended[@"start"] isEqual:@2] && ![appended[@"cursors"] count],@"append resets old cursor");
+        Check([[VCTestStore selectedImageInState:appended] isEqual:third[@"id"]],@"append selects first new thumbnail");
         CGImageRef retainedThumb=VCCreateThumbnail([VCTestStore imageURLForID:ids[0]],320);
         Check(retainedThumb && !VCImageLooksBlack(retainedThumb),@"first thumbnail still decodes after append");
         if(retainedThumb)CGImageRelease(retainedThumb);
@@ -130,6 +130,14 @@ int main(void) {
         Check([[VCTestStore frameSavedForBundle:@"test.target" token:following[@"token"]][@"advanced"] boolValue],@"resume held frame");
         Check([[VCTestStore previewForBundle:@"test.target" knownToken:nil][@"index"] isEqual:@0],@"video wraps");
         Check([[VCTestStore nextForBundle:@"other.target"][@"error"] isEqual:@"disabled-or-unselected"],@"target filter");
+        NSDictionary *fourth=Stage(large), *fifth=Stage(large);
+        Check([VCTestStore commitImportedFiles:@[fourth,fifth] append:YES],@"append batch after automatic capture");
+        NSDictionary *batch=[VCTestStore state];
+        Check(!batch[@"lastAdvancedBundle"] && [[VCTestStore selectedImageInState:batch] isEqual:fourth[@"id"]],@"batch selects first addition");
+        NSDictionary *batchPreview=[VCTestStore previewForBundle:@"test.target" knownToken:nil];
+        Check([batchPreview[@"index"] isEqual:@3],@"app and target agree after batch");
+        Check([[VCTestStore frameSavedForBundle:@"test.target" token:batchPreview[@"token"]][@"advanced"] boolValue],@"save advances appended batch");
+        Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:fifth[@"id"]],@"highlight follows save in appended batch");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"enabled"]=@NO;}],@"disable");
         Check([VCTestStore nextForBundle:@"test.target"][@"jpeg"]==nil,@"disabled stays disabled");
 

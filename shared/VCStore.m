@@ -208,11 +208,10 @@
             [list addObject:identifier];
         }
         s[@"images"] = list;
-        if (!append || !before.count) {
-            [s removeObjectForKey:@"lastAdvancedBundle"];
-            s[@"start"] = @0;
-            s[@"cursors"] = @{};
-        }
+        // Publish the new list and select the first successful import together.
+        [s removeObjectForKey:@"lastAdvancedBundle"];
+        s[@"start"] = @(append ? before.count : 0);
+        s[@"cursors"] = @{};
         ok = [s writeToFile:[self path] atomically:YES];
         if (ok) {
             [self removeOldImages:before keeping:list];

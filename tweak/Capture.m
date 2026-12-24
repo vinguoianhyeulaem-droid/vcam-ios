@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <Photos/Photos.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
@@ -40,6 +41,9 @@ static BOOL VCPreviewWasAvailable;
 static const NSTimeInterval VCPreviewActivePoll = 0.20;
 static const NSTimeInterval VCPreviewIdlePoll = 1.0;
 static NSTimeInterval VCPreviewLastFrame, VCPreviewNextPoll;
+static NSTimeInterval VCLastStillRequest, VCLastDeliveredFrame;
+static NSString *VCLastDeliveredToken;
+static void VCInstallPhotoSaveHooks(void);
 static int VCPreviewNotifyToken;
 
 static NSString *bundle;
@@ -85,6 +89,11 @@ static BOOL VCEnabled(void) {
 
 static NSData *VCNext(void) {
     if (!center || !bundle.length) return nil;
+    // A still-photo callback already consumes its image. Do not count its
+    // subsequent Photos transaction as a separate video snapshot.
+    os_unfair_lock_lock(&VCPreviewLock);
+    VCLastStillRequest = NSProcessInfo.processInfo.systemUptime;
+    os_unfair_lock_unlock(&VCPreviewLock);
     @try {
         @synchronized (center) {
             NSDictionary *r = [center sendMessageAndReceiveReplyName:@"next" userInfo:@{@"bundle": bundle}];
@@ -513,6 +522,11 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
             CVPixelBufferRelease(replacement);
             replacement = NULL;
         }
+        if (replacement && replacementDesc) {
+            // Only install in processes actually receiving a selected preview.
+            static dispatch_once_t saveHooks;
+            dispatch_once(&saveHooks, ^{ VCInstallPhotoSaveHooks(); });
+        }
         CVPixelBufferRef old = NULL;
         CMVideoFormatDescriptionRef oldDesc = NULL;
         BOOL applied = NO;
@@ -604,6 +618,8 @@ static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt
         outBuf = (CVPixelBufferRef)CFRetain(VCCachedVideoPixel);
         *description = (CMVideoFormatDescriptionRef)CFRetain(VCCachedVideoDescription);
         *frameToken = VCRenderedVideoToken;
+        VCLastDeliveredToken = VCRenderedVideoToken;
+        VCLastDeliveredFrame = now;
     }
     os_unfair_lock_unlock(&VCPreviewLock);
     return outBuf;
@@ -680,6 +696,82 @@ static void (*origSetSampleBufferDelegate)(AVCaptureVideoDataOutput *, SEL, id<A
 static void VCSetSampleBufferDelegate(AVCaptureVideoDataOutput *self, SEL _cmd, id<AVCaptureVideoDataOutputSampleBufferDelegate> delegate, dispatch_queue_t queue) {
     VCInstallVideoDelegateHook(delegate);
     origSetSampleBufferDelegate(self, _cmd, delegate, queue);
+}
+
+// Video snapshot clients may stamp a frame and save it via PhotoKit without
+// invoking AVCapturePhotoOutput. Pin the preview at transaction submission,
+// not at completion, when the user may have picked another image.
+static NSString *VCPhotoSaveCandidate(void) {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    os_unfair_lock_lock(&VCPreviewLock);
+    NSString *token = VCPreviewWasAvailable && now - VCLastDeliveredFrame < 1.5 &&
+        (!VCLastStillRequest || now - VCLastStillRequest > 5.0) ? VCLastDeliveredToken : nil;
+    os_unfair_lock_unlock(&VCPreviewLock);
+    return token;
+}
+
+// PhotoKit runs the change block on its own queue. Mark only photo creation
+// in that block; album changes, deletions and video writes are not captures.
+static __thread BOOL *VCPhotoCreated;
+static BOOL VCTrackChanges(dispatch_block_t changes) {
+    BOOL created = NO;
+    BOOL *previous = VCPhotoCreated;
+    VCPhotoCreated = &created;
+    @try { changes(); }
+    @finally { VCPhotoCreated = previous; }
+    return created;
+}
+
+typedef void (^VCPhotosCompletion)(BOOL, NSError *);
+static void (*VCOrigChanges)(id, SEL, dispatch_block_t, VCPhotosCompletion);
+static void VCChanges(id library, SEL cmd, dispatch_block_t changes, VCPhotosCompletion completion) {
+    NSString *token = changes ? VCPhotoSaveCandidate() : nil;
+    if (!token) { VCOrigChanges(library, cmd, changes, completion); return; }
+    __block BOOL created = NO;
+    VCOrigChanges(library, cmd, ^{ created = VCTrackChanges(changes); }, ^(BOOL success, NSError *error) {
+        if (success && created) VCFrameSaved(token);
+        if (completion) completion(success, error);
+    });
+}
+
+static BOOL (*VCOrigChangesWait)(id, SEL, dispatch_block_t, NSError **);
+static BOOL VCChangesWait(id library, SEL cmd, dispatch_block_t changes, NSError **error) {
+    NSString *token = changes ? VCPhotoSaveCandidate() : nil;
+    if (!token) return VCOrigChangesWait(library, cmd, changes, error);
+    __block BOOL created = NO;
+    BOOL success = VCOrigChangesWait(library, cmd, ^{ created = VCTrackChanges(changes); }, error);
+    if (success && created) VCFrameSaved(token);
+    return success;
+}
+
+static id (*VCOrigImageRequest)(id, SEL, UIImage *);
+static id VCImageRequest(id cls, SEL cmd, UIImage *image) {
+    id request = VCOrigImageRequest(cls, cmd, image);
+    if (request && VCPhotoCreated) *VCPhotoCreated = YES;
+    return request;
+}
+static id (*VCOrigURLRequest)(id, SEL, NSURL *);
+static id VCURLRequest(id cls, SEL cmd, NSURL *url) {
+    id request = VCOrigURLRequest(cls, cmd, url);
+    if (request && VCPhotoCreated) *VCPhotoCreated = YES;
+    return request;
+}
+typedef void (*VCResourceIMP)(id, SEL, PHAssetResourceType, id, PHAssetResourceCreationOptions *);
+static VCResourceIMP VCOrigDataResource, VCOrigFileResource;
+static void VCAddResource(id request, SEL cmd, PHAssetResourceType type, id source, PHAssetResourceCreationOptions *options) {
+    VCResourceIMP original = cmd == @selector(addResourceWithType:data:options:) ? VCOrigDataResource : VCOrigFileResource;
+    original(request, cmd, type, source, options);
+    if (type == PHAssetResourceTypePhoto && VCPhotoCreated) *VCPhotoCreated = YES;
+}
+
+static void VCInstallPhotoSaveHooks(void) {
+    Class asset = object_getClass(PHAssetChangeRequest.class);
+    MSHookMessageEx(asset, @selector(creationRequestForAssetFromImage:), (IMP)VCImageRequest, (IMP *)&VCOrigImageRequest);
+    MSHookMessageEx(asset, @selector(creationRequestForAssetFromImageAtFileURL:), (IMP)VCURLRequest, (IMP *)&VCOrigURLRequest);
+    MSHookMessageEx(PHAssetCreationRequest.class, @selector(addResourceWithType:data:options:), (IMP)VCAddResource, (IMP *)&VCOrigDataResource);
+    MSHookMessageEx(PHAssetCreationRequest.class, @selector(addResourceWithType:fileURL:options:), (IMP)VCAddResource, (IMP *)&VCOrigFileResource);
+    MSHookMessageEx(PHPhotoLibrary.class, @selector(performChanges:completionHandler:), (IMP)VCChanges, (IMP *)&VCOrigChanges);
+    MSHookMessageEx(PHPhotoLibrary.class, @selector(performChangesAndWait:error:), (IMP)VCChangesWait, (IMP *)&VCOrigChangesWait);
 }
 
 __attribute__((constructor)) static void VCInitialize(void) {
