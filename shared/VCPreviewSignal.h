@@ -8,7 +8,7 @@
 // A timeout, a missing derivative or a failed render is not a switch-off.
 typedef enum { VCPreviewKeep, VCPreviewReplace, VCPreviewClear } VCPreviewAction;
 static inline VCPreviewAction VCPreviewActionForReply(NSDictionary *reply, BOOL rendered) {
-    if ([reply[@"error"] isEqual:@"disabled-or-unselected"]) return VCPreviewClear;
+    if ([reply[@"nativeVideo"] boolValue] || [reply[@"error"] isEqual:@"disabled-or-unselected"]) return VCPreviewClear;
     return rendered && [reply[@"available"] boolValue] ? VCPreviewReplace : VCPreviewKeep;
 }
 

@@ -246,7 +246,10 @@ int main(void) {
         NSDictionary *nativeLayer=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:initial[@"token"] layer:YES];
         Check([nativeLayer[@"nativeLayer"] boolValue] && !nativeLayer[@"jpeg"] && !nativeLayer[@"unchanged"],@"release existing overlay even when token matches");
         Check(![VCTestStore cachedPreviewForBundle:@"unselected" knownToken:nil layer:YES][@"nativeLayer"],@"layer-only mode respects target filter");
-        Check([[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil][@"jpeg"] isEqual:initial[@"jpeg"]],@"video data path unaffected");
+        NSDictionary *nativeVideo=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:initial[@"token"]];
+        Check([nativeVideo[@"nativeVideo"] boolValue] && !nativeVideo[@"jpeg"] && !nativeVideo[@"unchanged"] &&
+              VCPreviewActionForReply(nativeVideo,NO)==VCPreviewClear,@"clear cached video even when token matches");
+        Check(![VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil][@"jpeg"],@"no cold video prefetch in capture-only mode");
         Check([[VCTestStore nextForBundle:@"camera.test"][@"jpeg"] isEqual:initial[@"jpeg"]],@"still callback gets selected JPEG");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"layerCaptureOnly"]=@NO;}] &&
               [[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil layer:YES][@"jpeg"] isEqual:initial[@"jpeg"]],@"overlay resumes on same selection");
@@ -257,12 +260,13 @@ int main(void) {
               [[VCTestStore nextForBundle:@"camera.test"][@"index"] isEqual:@0],@"video and still stay on same image");
         Check(![VCTestStore commitImportedFiles:@[Stage(large)] append:YES] &&
               ![VCTestStore commitImportedFiles:@[Stage(large),Stage(large)] append:NO],@"layer rejects append and multi import");
-        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"previewLayerEnabled"]=@NO;}],@"restore original mode");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"layerCaptureOnly"]=@YES;s[@"previewLayerEnabled"]=@NO;}],@"restore original mode");
+        Check([[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil][@"jpeg"] isEqual:initial[@"jpeg"]],@"saved capture-only option is inert with layer mode off");
         Check([[VCTestStore state][@"multiple"] boolValue] && [[VCTestStore state][@"advanceAfterCapture"] boolValue],@"restore switches");
         [VCTestStore frameSavedForBundle:@"camera.test" token:initial[@"token"]];
         NSDictionary *afterSave=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:initial[@"token"]];
         Check([afterSave[@"jpeg"] length] && [afterSave[@"index"] isEqual:@1] && !afterSave[@"retry"],@"next preview immediately available");
-        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"previewLayerEnabled"]=@YES;}],@"enable on second image");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"layerCaptureOnly"]=@NO;s[@"previewLayerEnabled"]=@YES;}],@"enable on second image");
         Check([[VCTestStore cachedPreviewForBundle:@"other.test" knownToken:nil layer:YES][@"token"] isEqual:afterSave[@"token"]],@"all targets use highlighted image");
         NSDictionary *replacement=[VCTestStore prepareImportEntry:Stage(large)];
         Check(replacement && [VCTestStore commitImportedFiles:@[replacement] append:NO] &&

@@ -501,10 +501,11 @@
         if ((layer && ![s[@"previewLayerEnabled"] boolValue]) || ![bundle isKindOfClass:NSString.class] ||
             ![s[@"enabled"] boolValue] || ![s[@"targets"] containsObject:bundle] || !ids.count)
             return @{@"available": @NO, @"error": @"disabled-or-unselected"};
-        // Check before the known-token shortcut: an existing overlay must clear
-        // even when the selected JPEG is unchanged. Video and still reads pass through.
-        if (layer && [s[@"layerCaptureOnly"] boolValue])
-            return @{@"available":@NO, @"nativeLayer":@YES};
+        // A target may draw its preview from video buffers instead of a layer.
+        // Clear both routes before token matching; still capture uses nextForBundle.
+        if ([s[@"previewLayerEnabled"] boolValue] && [s[@"layerCaptureOnly"] boolValue])
+            return layer ? @{@"available":@NO, @"nativeLayer":@YES}
+                         : @{@"available":@NO, @"nativeVideo":@YES};
         NSNumber *saved = s[@"cursors"][bundle];
         NSUInteger index = VCSequenceIndex(ids.count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
         NSString *identifier = ids[index];

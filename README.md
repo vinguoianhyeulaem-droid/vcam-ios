@@ -1,18 +1,18 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.26 (build 26) · bản trước trên main: [9c0e65c](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/9c0e65c9582617df48c3500e60cc366c8ed4b767).**
+**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.27 (build 27) · bản trước trên main: [7f13a45](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/7f13a45f371b5c393b2728937ace0a52b15fc4b5).**
 
 ## Di chuyển nhãn camera (0.2.26)
 
 Kéo trực tiếp nhãn **VCAM · Camera trước/sau**, thả ở đâu nhãn ở đó trong vùng an toàn. Vị trí được nhớ riêng cho từng app target và tự điều chỉnh khi xoay máy hoặc đổi ống kính. **Chạm hai lần** vào nhãn để đưa về giữa phía trên. Chỉ vùng nhãn nhận thao tác; nếu che nút camera, kéo nhãn sang bên.
 
-## Thử nghiệm chỉ thay ảnh khi chụp trên PreviewLayer (0.2.25)
+## Chỉ thay ảnh khi chụp (0.2.27)
 
 Chọn một ảnh dễ nhận biết, vào **☰ → Bật PreviewLayer**, mở lại **☰ → Chỉ thay ảnh khi chụp**. Dấu ✓ là đang bật. Tùy chọn mặc định tắt, được lưu riêng và chỉ có hiệu lực khi PreviewLayer bật. Vẫn dùng một ảnh, không tự chuyển.
 
-- Tweak gỡ lớp ảnh VCAM khỏi AVCaptureVideoPreviewLayer để hiện camera thật. Khi chụp ảnh tĩnh, đường AVFoundation hiện có vẫn trả ảnh VCAM. Bỏ dấu ✓ để hiện lại lớp ảnh mà không cần đổi ảnh.
-- **Không thay đổi VideoDataOutput.** Với `layer=0 data=1` như lần đo 0.2.22, công tắc này không đổi preview. Nếu cả hai đường cùng hoạt động, kết quả phụ thuộc đường mà app dùng để hiển thị.
-- **Kiểm tra:** tìm `active layer=1` và `PreviewLayer · native preview · capture only`, di chuyển máy để kiểm tra preview. Chụp một lần, tìm `next reply=OK` và `still JPEG prepared`. Mở ảnh đã lưu để đối chiếu: log chỉ xác nhận đã chuẩn bị ảnh cho callback, không chứng minh app dùng ảnh đó khi lưu. Thử tắt tùy chọn và kiểm tra `PreviewLayer ready`.
+- Bản 0.2.26 chỉ gỡ lớp ảnh trên PreviewLayer. Bản 0.2.27 còn xóa khung VCAM đã lưu trong bộ nhớ và trả video thật cho VideoDataOutput, kể cả với `layer=0 data=1`. Bỏ dấu ✓ hoặc tắt PreviewLayer để khôi phục luồng video VCAM.
+- **Giới hạn:** đường chụp ảnh tĩnh AVFoundation vẫn nhận JPEG VCAM. App tự lấy khung video để lưu có thể lưu ảnh camera thật. Xem trước bằng camera thật không đảm bảo ảnh đã lưu là ảnh VCAM.
+- **Kiểm tra:** đóng hẳn và mở lại target sau khi nâng cấp. Tìm `VideoDataOutput · native frame → delegate` hoặc `PreviewLayer · native preview`, di chuyển máy rồi chụp một lần. Tìm `next reply=OK` và `still JPEG prepared` rồi mở ảnh đã lưu để đối chiếu. Bỏ dấu ✓, giữ nguyên ảnh đang chọn và kiểm tra preview VCAM trở lại.
 
 ## PreviewLayer đơn ảnh (0.2.24)
 
@@ -111,12 +111,13 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.26 trên iPhone.
+- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.27 trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.27 | Khi bật cả PreviewLayer và chỉ thay lúc chụp, trả camera thật cho cả hai đường preview. |
 | 24/12/2026 | 0.2.26 | Kéo nhãn camera tự do, lưu vị trí riêng từng target, chạm hai lần để đặt lại. |
 | 24/12/2026 | 0.2.25 | Thêm tùy chọn xem camera thật trên PreviewLayer và giữ đường chụp ảnh tĩnh VCAM. |
 | 24/12/2026 | 0.2.24 | PreviewLayer chỉ dùng một ảnh, ẩn hai tùy chọn và khôi phục bộ ảnh cũ khi tắt. |

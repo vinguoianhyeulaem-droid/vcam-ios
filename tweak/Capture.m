@@ -41,6 +41,7 @@ static uint64_t VCSaveSequence;
 static BOOL VCRequestFullPreview;
 static BOOL VCPreviewRefreshQueued;
 static BOOL VCPreviewWasAvailable;
+static BOOL VCNativeVideoMode, VCNativeVideoReported; // guarded by VCPreviewLock
 static const NSTimeInterval VCPreviewActivePoll = 0.20;
 static const NSTimeInterval VCPreviewIdlePoll = 1.0;
 static NSTimeInterval VCPreviewLastFrame, VCPreviewNextPoll;
@@ -621,6 +622,9 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
         os_unfair_lock_lock(&VCPreviewLock);
         if (generation == VCPreviewGeneration) {
             if (action != VCPreviewKeep) {
+                BOOL native = [reply[@"nativeVideo"] boolValue];
+                if (native != VCNativeVideoMode) VCNativeVideoReported = NO;
+                VCNativeVideoMode = native;
                 VCPreviewWasAvailable = action == VCPreviewReplace;
                 if (action == VCPreviewClear) {
                     VCRequestFullPreview = NO;
@@ -670,7 +674,7 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
         if (!applied && receivedJPEG && superseded)
             VCTrace(@"preview superseded · refreshing");
         if (applied) VCTrace([NSString stringWithFormat:@"preview ready %@ · %zux%zu",reply[@"index"] ? @([reply[@"index"] unsignedIntegerValue]+1) : @"cached",w,h]);
-        if (wasActive && disabled && !superseded) VCTrace(@"preview disabled");
+        if (wasActive && disabled && !superseded && ![reply[@"nativeVideo"] boolValue]) VCTrace(@"preview disabled");
         if (applied) NSLog(@"[VCAM_IOS] preview refreshed %@ %zux%zu ipc=%.1fms render=%.1fms total=%.1fms",
             bundle, w, h, (received-started)*1000, (now-received)*1000, (now-started)*1000);
     }
@@ -732,13 +736,15 @@ static void VCWatchSavedFrame(NSString *savedToken) {
     });
 }
 
-static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description, NSString **frameToken, BOOL *activePreview) {
+static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description, NSString **frameToken, BOOL *activePreview, BOOL *reportNative) {
     *description = NULL;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     CVPixelBufferRef outBuf = NULL;
 
     os_unfair_lock_lock(&VCPreviewLock);
     *activePreview = VCPreviewWasAvailable;
+    *reportNative = VCNativeVideoMode && !VCNativeVideoReported;
+    if (*reportNative) VCNativeVideoReported = YES;
     if (!w || !h || w > 4096 || h > 4096) {
         // Keep polling the previous valid spec so disabling VCAM still works.
         VCPreviewLastFrame = now;
@@ -788,12 +794,14 @@ static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, 
     CMVideoFormatDescriptionRef videoDesc = NULL;
     NSString *frameToken = nil;
     BOOL activePreview = NO;
-    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc, &frameToken, &activePreview);
+    BOOL reportNative = NO;
+    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc, &frameToken, &activePreview, &reportNative);
     if (!repBuf) {
         // During format changes, skip incompatible frames until the new render
         // is ready. Never substitute the live camera for a previously active preview.
         if (activePreview) return;
         ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, sampleBuffer, connection);
+        if (reportNative) VCTrace(@"VideoDataOutput · native frame → delegate · capture only");
         return;
     }
 
@@ -997,6 +1005,7 @@ __attribute__((constructor)) static void VCInitialize(void) {
                 VCRefreshCameraBadge();
                 os_unfair_lock_lock(&VCPreviewLock);
                 BOOL hasPreview = VCPreviewWasAvailable;
+                VCNativeVideoReported = NO;
                 os_unfair_lock_unlock(&VCPreviewLock);
                 VCTrace(hasPreview ? @"target active · preview cached" : @"target active · no cached preview");
             }];
@@ -1032,7 +1041,7 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        VCTrace(@"0.2.26 · hooks installed");
-        NSLog(@"[VCAM_IOS] v0.2.26 photo + live preview hooks installed %@", bundle);
+        VCTrace(@"0.2.27 · hooks installed");
+        NSLog(@"[VCAM_IOS] v0.2.27 photo + live preview hooks installed %@", bundle);
     }
 }
