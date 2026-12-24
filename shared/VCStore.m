@@ -8,7 +8,7 @@
 #include <sys/stat.h>
 
 @interface VCStore ()
-+ (NSDictionary *)consumeForBundle:(NSString *)bundle frameToken:(NSString *)token snapshot:(BOOL)snapshot;
++ (NSDictionary *)consumeForBundle:(NSString *)bundle frameToken:(NSString *)token;
 + (NSString *)previewTokenForID:(NSString *)identifier;
 + (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken;
 + (NSData *)dataForID:(NSString *)identifier token:(NSString **)outToken wait:(BOOL)wait progress:(void (^)(NSString *))progress;
@@ -40,6 +40,8 @@
             @"cursors": @{}
         } mutableCopy];
     }
+    // Ignore the retired 0.2.18–19 preference even before the next state write.
+    [s removeObjectForKey:@"captureOnly"];
     return s;
 }
 
@@ -85,7 +87,6 @@
         [s[@"enabled"] boolValue] ? @"BẬT" : @"TẮT",
         !s[@"advanceAfterCapture"] || [s[@"advanceAfterCapture"] boolValue] ? @"BẬT" : @"TẮT",
         selected ? (unsigned long)[ids indexOfObject:selected]+1 : 0UL, (unsigned long)ids.count];
-    [report appendString:[s[@"captureOnly"] boolValue] ? @"Chỉ thay ảnh khi chụp\n" : @"Thay cả preview và ảnh chụp\n"];
     if (![s[@"targets"] count]) [report appendString:@"Chưa chọn app target\n"];
     for (NSString *target in s[@"targets"]) {
         NSNumber *cursor = s[@"cursors"][target] ?: s[@"start"];
@@ -456,7 +457,6 @@
         NSArray *ids = s[@"images"];
         if (![bundle isKindOfClass:NSString.class] || ![s[@"enabled"] boolValue] || ![s[@"targets"] containsObject:bundle] || !ids.count)
             return @{@"available": @NO, @"error": @"disabled-or-unselected"};
-        if ([s[@"captureOnly"] boolValue]) return @{@"available":@NO, @"error":@"capture-only"};
         NSNumber *saved = s[@"cursors"][bundle];
         NSUInteger index = VCSequenceIndex(ids.count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
         NSString *identifier = ids[index];
@@ -513,20 +513,16 @@
 }
 
 + (NSDictionary *)nextForBundle:(NSString *)bundle {
-    return [self consumeForBundle:bundle frameToken:nil snapshot:NO];
-}
-
-+ (NSDictionary *)snapshotForBundle:(NSString *)bundle {
-    return [self consumeForBundle:bundle frameToken:nil snapshot:YES];
+    return [self consumeForBundle:bundle frameToken:nil];
 }
 
 + (NSDictionary *)frameSavedForBundle:(NSString *)bundle token:(NSString *)token {
     if (![token isKindOfClass:NSString.class] || !token.length || token.length > 512)
         return @{@"error": @"invalid-token"};
-    return [self consumeForBundle:bundle frameToken:token snapshot:NO];
+    return [self consumeForBundle:bundle frameToken:token];
 }
 
-+ (NSDictionary *)consumeForBundle:(NSString *)bundle frameToken:(NSString *)token snapshot:(BOOL)snapshot {
++ (NSDictionary *)consumeForBundle:(NSString *)bundle frameToken:(NSString *)token {
     int fd = [self lock];
     if (fd < 0) return @{@"error": @"store-lock"};
     NSDictionary *result = nil;
@@ -537,8 +533,6 @@
         NSArray *ids = s[@"images"];
         if (![bundle isKindOfClass:NSString.class] || ![s[@"enabled"] boolValue] || ![s[@"targets"] containsObject:bundle] || ids.count == 0) {
             result = @{@"error": @"disabled-or-unselected"};
-        } else if (snapshot && ![s[@"captureOnly"] boolValue]) {
-            result = @{@"error":@"live-preview"};
         } else {
             NSMutableDictionary *cursors = [s[@"cursors"] mutableCopy] ?: [NSMutableDictionary dictionary];
             NSNumber *saved = cursors[bundle];
@@ -553,11 +547,6 @@
                 result = @{@"error": @"stale-frame"};
             } else if (!token && (!data.length || data.length > 8 * 1024 * 1024)) {
                 result = @{@"error": @"image-missing"};
-            } else if (!token && [s[@"captureOnly"] boolValue]) {
-                // Pin the shutter result. Only a successful save consumes it.
-                NSString *pending = [self previewTokenForID:ids[index]];
-                result = pending.length ? @{@"jpeg":data, @"token":pending, @"index":@(index), @"count":@(count)}
-                                        : @{@"error":@"image-missing"};
             } else {
                 NSNumber *setting = s[@"advanceAfterCapture"];
                 BOOL advance = ids.count > 1 && (!setting || setting.boolValue);
@@ -585,9 +574,8 @@
     }
     if (cursorChanged) VCPostPreviewChanged();
     if (count) {
-        NSString *outcome = result[@"error"];
-        if (!outcome) outcome = result[@"token"] ? @"chờ lưu ảnh" : cursorChanged ? @"đã lưu cursor" :
-            (count == 1 ? @"giữ: chỉ 1 ảnh" : @"giữ: tắt tự chuyển");
+        NSString *outcome = result[@"error"] ?: (cursorChanged ? @"đã lưu cursor" :
+            (count == 1 ? @"giữ: chỉ 1 ảnh" : @"giữ: tắt tự chuyển"));
         [self logTransition:[NSString stringWithFormat:@"[STORE] %@ t=%.3f %@ %lu → %lu/%lu · %@",
             bundle, NSProcessInfo.processInfo.systemUptime, token ? @"frameSaved" : @"next", (unsigned long)index+1,
             (unsigned long)(cursorChanged ? VCSequenceNext(count,index) : index)+1, (unsigned long)count, outcome]];

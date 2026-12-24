@@ -21,7 +21,6 @@
 + (NSData *)dataForID:(NSString *)identifier;
 + (BOOL)saveImage:(NSData *)data identifier:(NSString *)identifier;
 + (NSDictionary *)nextForBundle:(NSString *)bundle;
-+ (NSDictionary *)snapshotForBundle:(NSString *)bundle;
 + (NSDictionary *)frameSavedForBundle:(NSString *)bundle token:(NSString *)token;
 // Read the next image without consuming its cursor. Return no JPEG when token matches.
 + (NSDictionary *)previewForBundle:(NSString *)bundle knownToken:(NSString *)knownToken;

@@ -1,38 +1,28 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.19 (build 19) · bản trước trên main: [f522ac0](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/f522ac0630f5fe70687a1f1767d32136b29ee6c4).**
+**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.22 (build 22) · bản trước trên main: [d22eb6f](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/d22eb6f65bfc1fc15798573fb642b445bc40ccfb).**
 
-**Log 0.2.18 lúc 16:10:** cả 3 JPEG đã sẵn sàng, vị trí vẫn 1/3. Không thấy sự kiện target. Bản cũ chỉ ghi khi đã có preview lưu sẵn và có thể chưa theo dõi PhotoKit trong chế độ chỉ thay lúc chụp. Không thể kết luận tweak chưa nạp từ log này.
+## Nhận diện đường preview (0.2.22)
 
-**Kiểm tra 0.2.19:** chọn target trước, xóa log rồi đóng hẳn và mở lại target, chụp và lưu một lần.
+Bật VCAM, chọn target có ảnh, xóa nhật ký rồi đóng hẳn và mở lại target. Mở camera ít nhất 2 giây, thử đảo camera rồi vào **☰ → Nhật ký chuyển ảnh** tìm `preview routes`. Ví dụ:
 
-1. Tìm `hooks installed` hoặc `target active`. Nếu cả hai đều thiếu, kiểm tra target đã chọn, phiên bản tweak đã nạp và kết nối daemon.
-2. `live video → delegate` xác nhận đã gửi video thật trong chế độ chỉ thay khi chụp. Đây không phải tín hiệu nhấn chụp.
-3. Tìm `capture request` hoặc `still capture request` cho ảnh tĩnh, `shutter snapshot: ready` cho app lấy frame có tích hợp. Nếu chỉ thấy `PhotoKit saved without still token` mà không có yêu cầu chụp, kiểm tra đoạn xử lý nút chụp bên dưới. Log PhotoKit này chỉ để đối chiếu, không tự chuyển ảnh. Với app đã tích hợp, cần có thêm `frameSaved` sau khi lưu.
+`preview routes · AVCaptureVideoPreviewLayer=1 · AVCaptureVideoDataOutput=1 · active layer=1 data=1`
 
-## Chỉ thay ảnh khi chụp
+Hai số đầu là số kết nối của từng loại trong phiên camera. Hai số sau là số kết nối đang bật và hoạt động tại thời điểm kiểm tra. Ví dụ trên có cả hai đường, không khẳng định app đang hiển thị đường nào. Nếu cả hai bằng 0, chưa thấy kết nối tương ứng tại thời điểm đọc. Không có dòng log khác với kết quả 0/0.
 
-Công tắc chung cho các target đã chọn, mặc định **tắt** (giữ cách thay cả preview). Khi bật, daemon ngừng cấp JPEG cho preview, tweak bỏ khung đã lưu và trả video camera thật. Bật/tắt không đặt lại vị trí đang chọn.
+Tweak đọc cấu hình khi mở phiên, sau khi đổi cấu hình và kiểm tra lại sau khoảng 1 giây. Chỉ ghi khi có kết quả mới trong phiên, không ghi từng frame. Lớp gắn muộn hơn có thể chưa được ghi nhận cho đến lần kiểm tra tiếp theo. Không can thiệp vào nội dung của PreviewLayer.
 
-- **Ảnh tĩnh qua AVFoundation:** tweak trả ảnh VCAM trong callback chụp. Chỉ tự chuyển khi PhotoKit lưu thành công JPEG tương ứng hoặc cùng CGImage. Tweak theo dõi lần chụp gần nhất trong 60 giây. Ảnh đã mã hóa lại, đóng dấu hoặc lưu riêng cần xác nhận từ ứng dụng.
-- **App tự lấy frame video rồi đóng dấu:** chỉ cài DEB không đủ. Nếu app không tích hợp, nó sẽ lưu frame camera thật. Thêm [VCFrameCapture.h](shared/VCFrameCapture.h) vào app kiểm thử. Trong xử lý nút chụp, gọi hàm dưới đây **trước khi đóng dấu**, không gọi cho từng frame. Các hàm hiển thị, đóng dấu và lưu trong ví dụ là của app target.
+## Giao diện VCAM
 
-```objc
-VCRequestShutterImage(^(NSData *jpeg, NSString *token, NSString *error) {
-    if ([error isEqual:@"live-preview"] || [error isEqual:@"disabled-or-unselected"] ||
-        [error isEqual:@"no-provider"]) {
-        [self captureNormally];
-        return;
-    }
-    UIImage *image = jpeg ? [UIImage imageWithData:jpeg] : nil;
-    if (!image || !token.length) { [self showCaptureError:error]; return; }
-    [self stampAndSave:image completion:^(BOOL saved) {
-        if (saved) VCFrameSaved(token);
-    }];
-});
-```
+Mở **☰ → Giao diện** và chọn **Sáng**, **Tối** hoặc **Theo điện thoại** (mặc định). Dấu ✓ cho biết lựa chọn đang lưu. VCAM đổi ngay và nhớ khi mở lại. Chọn Theo điện thoại để tự đổi cùng iOS, kể cả khi đang mở app. Không đổi giao diện app target.
 
-Kết quả yêu cầu trả về trên main queue. Chỉ xác nhận một lần sau khi lưu thành công, không xác nhận khi hủy. Kiểm tra bằng A/B: preview phải chuyển động theo camera, hủy A rồi chụp lại vẫn thấy A; lưu A thành công thì lần tiếp theo nhận B. Log mong đợi: `shutter snapshot: ready` → `frameSaved`. Tắt công tắc để quay lại cách cũ.
+## Camera trước/sau trên app target
+
+- Bỏ chế độ “Chỉ thay ảnh khi chụp”. VCAM thay cả preview và ảnh chụp như 0.2.17. Bản nâng cấp bỏ qua công tắc cũ, giữ danh sách ảnh, vị trí và tùy chọn tự chuyển.
+- Khi VCAM bật, đã có ảnh và camera của target đang chạy, nhãn **VCAM · Camera trước** hoặc **VCAM · Camera sau** nằm ở giữa phía trên màn hình, có thêm tên ống kính nếu nhận diện được. Nhãn không tự tắt sau 2 giây, không nhận chạm và không được ghép vào ảnh.
+- Kiểm tra: mở camera hơn 5 giây, đổi sau → trước → sau, xoay máy, chụp rồi kiểm tra ảnh và vị trí tiếp theo. Nhãn phải cập nhật tại chỗ, không che thao tác. Khi dừng camera, đưa app xuống nền hoặc tắt VCAM, nhãn phải ẩn.
+
+**Lý do bỏ chế độ cũ:** log 0.2.19 lúc 17:54 ghi nhận 3 lần PhotoKit tạo ảnh, nhưng không có yêu cầu lấy ảnh VCAM trước khi đóng dấu. Không còn mã nguồn app chụp để tích hợp. Không dùng riêng tín hiệu lưu PhotoKit để tăng vị trí khi chưa gửi frame VCAM.
 
 **Log 0.2.16 lúc 14:08:** PhotoKit báo lưu thành công, STORE chuyển 1 → 2/3. Cả 5 lần tạo JPEG ảnh 2 đều có `decode + encode JPEG` nhưng không thấy `write JPEG` hay `ready`. Chưa đủ dữ liệu để kết luận daemon bị hệ thống dừng hay thiếu RAM.
 
@@ -91,12 +81,15 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.19 trên iPhone.
+- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.22 trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.22 | Ghi số kết nối PreviewLayer và VideoDataOutput trong Nhật ký chuyển ảnh. |
+| 24/12/2026 | 0.2.21 | Thêm menu giao diện sáng, tối, theo điện thoại và lưu lựa chọn. |
+| 24/12/2026 | 0.2.20 | Bỏ chế độ chỉ thay lúc chụp. Đổi popup trước/sau thành nhãn nổi trong phiên camera. |
 | 24/12/2026 | 0.2.19 | Bổ sung log nạp tweak, mở target, video thật và lưu PhotoKit khi chưa có token ảnh tĩnh. |
 | 24/12/2026 | 0.2.18 | Thêm chế độ chỉ thay lúc chụp, API lấy JPEG trước khi đóng dấu và xác nhận sau lưu. Sửa kích thước ô khi lưới tạm thời quá hẹp. |
 | 24/12/2026 | 0.2.17 | Tạo JPEG trong VCAM trước khi nhập, bổ sung JPEG thiếu cho ảnh cũ và ghi PID daemon. |

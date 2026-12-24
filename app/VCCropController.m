@@ -54,8 +54,7 @@ typedef NS_OPTIONS(NSUInteger, VCCropEdge) {
 @implementation VCCropController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"Cắt ảnh"; self.view.backgroundColor=UIColor.blackColor;
-    self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+    self.title=@"Cắt ảnh"; self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.normalizedCrop=CGRectMake(0,0,1,1);
     // Normalize EXIF orientation before mapping the visible crop to source pixels.
     self.uprightImage=self.image;
@@ -78,11 +77,10 @@ typedef NS_OPTIONS(NSUInteger, VCCropEdge) {
     [self.preview addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)]];
     UIButton *reset=[UIButton buttonWithType:UIButtonTypeSystem];
     [reset setTitle:@"Đặt lại" forState:UIControlStateNormal];
-    [reset setTitleColor:UIColor.systemYellowColor forState:UIControlStateNormal];
     [reset addTarget:self action:@selector(resetCrop) forControlEvents:UIControlEventTouchUpInside];
     reset.translatesAutoresizingMaskIntoConstraints=NO; [self.view addSubview:reset];
     UILabel *help=[UILabel new]; help.text=@"Kéo góc, cạnh hoặc bên trong khung để cắt ảnh";
-    help.textColor=UIColor.lightGrayColor; help.font=[UIFont systemFontOfSize:13];
+    help.textColor=UIColor.secondaryLabelColor; help.font=[UIFont systemFontOfSize:13];
     help.textAlignment=NSTextAlignmentCenter; help.numberOfLines=0;
     help.translatesAutoresizingMaskIntoConstraints=NO; [self.view addSubview:help];
     UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
@@ -100,7 +98,6 @@ typedef NS_OPTIONS(NSUInteger, VCCropEdge) {
     ]];
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Hủy" style:UIBarButtonItemStylePlain target:self action:@selector(cancel)];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Xong" style:UIBarButtonItemStyleDone target:self action:@selector(save)];
-    self.navigationItem.rightBarButtonItem.tintColor=UIColor.systemYellowColor;
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];

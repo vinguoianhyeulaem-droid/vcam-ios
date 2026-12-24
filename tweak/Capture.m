@@ -41,21 +41,12 @@ static uint64_t VCSaveSequence;
 static BOOL VCRequestFullPreview;
 static BOOL VCPreviewRefreshQueued;
 static BOOL VCPreviewWasAvailable;
-static BOOL VCCaptureOnlyPreview;
-static BOOL VCReportedLiveFrame;
 static const NSTimeInterval VCPreviewActivePoll = 0.20;
 static const NSTimeInterval VCPreviewIdlePoll = 1.0;
 static NSTimeInterval VCPreviewLastFrame, VCPreviewNextPoll;
 static NSTimeInterval VCLastStillRequest, VCLastDeliveredFrame;
 static NSString *VCLastDeliveredToken;
-static NSString *VCPendingStillToken;
-static NSData *VCPendingStillJPEG;
-static __weak UIImage *VCPendingStillImage;
 static void VCInstallPhotoSaveHooks(void);
-static void VCEnsurePhotoSaveHooks(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ VCInstallPhotoSaveHooks(); });
-}
 static int VCPreviewNotifyToken;
 
 static NSString *bundle;
@@ -125,32 +116,11 @@ static NSData *VCNext(void) {
     // subsequent Photos transaction as a separate video snapshot.
     os_unfair_lock_lock(&VCPreviewLock);
     VCLastStillRequest = NSProcessInfo.processInfo.systemUptime;
-    VCPendingStillToken = nil;
-    VCPendingStillJPEG = nil;
-    VCPendingStillImage = nil;
     os_unfair_lock_unlock(&VCPreviewLock);
     @try {
         @synchronized (center) {
             NSDictionary *r = [center sendMessageAndReceiveReplyName:@"next" userInfo:@{@"bundle": bundle}];
             NSData *data = r[@"jpeg"];
-            if ([r[@"token"] isKindOfClass:NSString.class] && [r[@"token"] length] &&
-                [data isKindOfClass:NSData.class] && data.length && data.length <= 8 * 1024 * 1024) {
-                VCEnsurePhotoSaveHooks();
-                os_unfair_lock_lock(&VCPreviewLock);
-                VCPendingStillToken = r[@"token"];
-                VCPendingStillJPEG = data;
-                NSTimeInterval request = VCLastStillRequest;
-                os_unfair_lock_unlock(&VCPreviewLock);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), VCSaveQueue, ^{
-                    os_unfair_lock_lock(&VCPreviewLock);
-                    if (VCLastStillRequest == request) {
-                        VCPendingStillToken = nil;
-                        VCPendingStillJPEG = nil;
-                        VCPendingStillImage = nil;
-                    }
-                    os_unfair_lock_unlock(&VCPreviewLock);
-                });
-            }
             VCTrace([NSString stringWithFormat:@"next reply=%@ bytes=%lu",r[@"error"] ?: (r ? @"OK" : @"no IPC"),(unsigned long)data.length]);
             return ([data isKindOfClass:NSData.class] && data.length > 0 && data.length <= 8 * 1024 * 1024) ? data : nil;
         }
@@ -384,9 +354,6 @@ static void VCInstallPhotoHooks(Class cls) {
             }
             UIImage *image = self.jpeg ? [UIImage imageWithData:self.jpeg] : nil;
             if (image) {
-                os_unfair_lock_lock(&VCPreviewLock);
-                if (VCPendingStillJPEG == self.jpeg) VCPendingStillImage = image;
-                os_unfair_lock_unlock(&VCPreviewLock);
                 VCPixels *pixels = VCPixelsForImage(image);
                 VCInstallPhotoHooks(object_getClass(photo));
                 if (pixels) objc_setAssociatedObject(photo, &VCPixelKey, pixels, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -584,7 +551,6 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
             }
         }
         BOOL disabled = VCPreviewActionForReply(reply, NO) == VCPreviewClear;
-        BOOL captureOnly = [reply[@"error"] isEqual:@"capture-only"];
         if (disabled || (!available && [reply[@"unchanged"] boolValue])) {
             VCCachedVideoJPEG = nil;
             VCCachedVideoToken = nil;
@@ -606,8 +572,10 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
             CVPixelBufferRelease(replacement);
             replacement = NULL;
         }
-        if (captureOnly || (replacement && replacementDesc)) {
-            VCEnsurePhotoSaveHooks();
+        if (replacement && replacementDesc) {
+            // Only install in processes actually receiving a selected preview.
+            static dispatch_once_t saveHooks;
+            dispatch_once(&saveHooks, ^{ VCInstallPhotoSaveHooks(); });
         }
         CVPixelBufferRef old = NULL;
         CMVideoFormatDescriptionRef oldDesc = NULL;
@@ -623,8 +591,6 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
         os_unfair_lock_lock(&VCPreviewLock);
         if (generation == VCPreviewGeneration) {
             if (action != VCPreviewKeep) {
-                if (VCCaptureOnlyPreview != captureOnly) VCReportedLiveFrame = NO;
-                VCCaptureOnlyPreview = captureOnly;
                 VCPreviewWasAvailable = action == VCPreviewReplace;
                 if (action == VCPreviewClear) {
                     VCRequestFullPreview = NO;
@@ -736,15 +702,13 @@ static void VCWatchSavedFrame(NSString *savedToken) {
     });
 }
 
-static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description, NSString **frameToken, BOOL *activePreview, BOOL *reportLive) {
+static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description, NSString **frameToken, BOOL *activePreview) {
     *description = NULL;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     CVPixelBufferRef outBuf = NULL;
 
     os_unfair_lock_lock(&VCPreviewLock);
     *activePreview = VCPreviewWasAvailable;
-    *reportLive = VCCaptureOnlyPreview && (!VCReportedLiveFrame || now - VCPreviewLastFrame > 1.5);
-    if (*reportLive) VCReportedLiveFrame = YES;
     if (!w || !h || w > 4096 || h > 4096) {
         // Keep polling the previous valid spec so disabling VCAM still works.
         VCPreviewLastFrame = now;
@@ -794,13 +758,11 @@ static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, 
     CMVideoFormatDescriptionRef videoDesc = NULL;
     NSString *frameToken = nil;
     BOOL activePreview = NO;
-    BOOL reportLive = NO;
-    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc, &frameToken, &activePreview, &reportLive);
+    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc, &frameToken, &activePreview);
     if (!repBuf) {
         // During format changes, skip incompatible frames until the new render
         // is ready. Never substitute the live camera for a previously active preview.
         if (activePreview) return;
-        if (reportLive) VCTrace(@"capture-only · live video → delegate · waiting for shutter");
         ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, sampleBuffer, connection);
         return;
     }
@@ -860,18 +822,13 @@ static void VCSetSampleBufferDelegate(AVCaptureVideoDataOutput *self, SEL _cmd, 
 // Video snapshot clients may stamp a frame and save it via PhotoKit without
 // invoking AVCapturePhotoOutput. Pin the preview at transaction submission,
 // not at completion, when the user may have picked another image.
-static NSString *VCPhotoSaveCandidate(NSData **stillJPEG, BOOL *observeOnly) {
+static NSString *VCPhotoSaveCandidate(void) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     os_unfair_lock_lock(&VCPreviewLock);
     double age = now - VCLastDeliveredFrame;
     BOOL recentStill = VCLastStillRequest && now - VCLastStillRequest <= 5.0;
     BOOL activePreview = VCPreviewWasAvailable;
     NSString *token = activePreview && age < 1.5 && !recentStill ? VCLastDeliveredToken : nil;
-    if (!activePreview && VCPendingStillToken && now - VCLastStillRequest < 60.0) {
-        token = VCPendingStillToken;
-        *stillJPEG = VCPendingStillJPEG;
-    }
-    *observeOnly = VCCaptureOnlyPreview && !token;
     os_unfair_lock_unlock(&VCPreviewLock);
     VCTrace([NSString stringWithFormat:@"PhotoKit begin: %@ · frameAge=%.3fs",
         token ? @"candidate" : !activePreview ? @"no preview" : recentStill ? @"still <5s" : age>=1.5 ? @"frame >=1.5s" : @"no token",age]);
@@ -881,88 +838,49 @@ static NSString *VCPhotoSaveCandidate(NSData **stillJPEG, BOOL *observeOnly) {
 // PhotoKit runs the change block on its own queue. Mark only photo creation
 // in that block; album changes, deletions and video writes are not captures.
 static __thread BOOL *VCPhotoCreated;
-static __thread void *VCExpectedJPEG;
-static BOOL VCMatchesPhoto(id source) {
-    if (!VCExpectedJPEG) return YES;
-    NSData *expected = (__bridge NSData *)VCExpectedJPEG;
-    if ([source isKindOfClass:UIImage.class]) {
-        os_unfair_lock_lock(&VCPreviewLock);
-        UIImage *image = VCPendingStillJPEG == expected ? VCPendingStillImage : nil;
-        os_unfair_lock_unlock(&VCPreviewLock);
-        return image && image.CGImage && image.CGImage == [(UIImage *)source CGImage];
-    }
-    if ([source isKindOfClass:NSURL.class] && [source isFileURL]) {
-        NSNumber *size = nil;
-        if (![source getResourceValue:&size forKey:NSURLFileSizeKey error:nil] ||
-            size.unsignedLongLongValue != expected.length) return NO;
-        source = [NSData dataWithContentsOfURL:source options:NSDataReadingMappedIfSafe error:nil];
-    }
-    return [source isKindOfClass:NSData.class] && [expected isEqualToData:source];
-}
-static BOOL VCTrackChanges(dispatch_block_t changes, NSData *expected) {
+static BOOL VCTrackChanges(dispatch_block_t changes) {
     BOOL created = NO;
     BOOL *previous = VCPhotoCreated;
-    void *previousJPEG = VCExpectedJPEG;
-    VCExpectedJPEG = (__bridge void *)expected;
     VCPhotoCreated = &created;
     @try { changes(); }
-    @finally { VCPhotoCreated = previous; VCExpectedJPEG = previousJPEG; }
+    @finally { VCPhotoCreated = previous; }
     return created;
-}
-
-static void VCConfirmPhoto(NSString *token, NSData *expected) {
-    if (expected) {
-        os_unfair_lock_lock(&VCPreviewLock);
-        if (VCPendingStillJPEG == expected) {
-            VCPendingStillJPEG = nil;
-            VCPendingStillToken = nil;
-            VCPendingStillImage = nil;
-        }
-        os_unfair_lock_unlock(&VCPreviewLock);
-    }
-    VCFrameSaved(token);
 }
 
 typedef void (^VCPhotosCompletion)(BOOL, NSError *);
 static void (*VCOrigChanges)(id, SEL, dispatch_block_t, VCPhotosCompletion);
 static void VCChanges(id library, SEL cmd, dispatch_block_t changes, VCPhotosCompletion completion) {
-    NSData *expected = nil;
-    BOOL observeOnly = NO;
-    NSString *token = changes ? VCPhotoSaveCandidate(&expected, &observeOnly) : nil;
-    if (!token && !observeOnly) { VCOrigChanges(library, cmd, changes, completion); return; }
+    NSString *token = changes ? VCPhotoSaveCandidate() : nil;
+    if (!token) { VCOrigChanges(library, cmd, changes, completion); return; }
     __block BOOL created = NO;
-    VCOrigChanges(library, cmd, ^{ created = VCTrackChanges(changes, expected); }, ^(BOOL success, NSError *error) {
+    VCOrigChanges(library, cmd, ^{ created = VCTrackChanges(changes); }, ^(BOOL success, NSError *error) {
         VCTrace([NSString stringWithFormat:@"PhotoKit async success=%d photo=%d error=%ld",success,created,(long)error.code]);
-        if (success && created && token) VCConfirmPhoto(token, expected);
-        if (success && created && observeOnly) VCTrace(@"capture-only · PhotoKit saved without still token · check shutter snapshot / frameSaved");
+        if (success && created) VCFrameSaved(token);
         if (completion) completion(success, error);
     });
 }
 
 static BOOL (*VCOrigChangesWait)(id, SEL, dispatch_block_t, NSError **);
 static BOOL VCChangesWait(id library, SEL cmd, dispatch_block_t changes, NSError **error) {
-    NSData *expected = nil;
-    BOOL observeOnly = NO;
-    NSString *token = changes ? VCPhotoSaveCandidate(&expected, &observeOnly) : nil;
-    if (!token && !observeOnly) return VCOrigChangesWait(library, cmd, changes, error);
+    NSString *token = changes ? VCPhotoSaveCandidate() : nil;
+    if (!token) return VCOrigChangesWait(library, cmd, changes, error);
     __block BOOL created = NO;
-    BOOL success = VCOrigChangesWait(library, cmd, ^{ created = VCTrackChanges(changes, expected); }, error);
+    BOOL success = VCOrigChangesWait(library, cmd, ^{ created = VCTrackChanges(changes); }, error);
     VCTrace([NSString stringWithFormat:@"PhotoKit sync success=%d photo=%d",success,created]);
-    if (success && created && token) VCConfirmPhoto(token, expected);
-    if (success && created && observeOnly) VCTrace(@"capture-only · PhotoKit saved without still token · check shutter snapshot / frameSaved");
+    if (success && created) VCFrameSaved(token);
     return success;
 }
 
 static id (*VCOrigImageRequest)(id, SEL, UIImage *);
 static id VCImageRequest(id cls, SEL cmd, UIImage *image) {
     id request = VCOrigImageRequest(cls, cmd, image);
-    if (request && VCPhotoCreated && VCMatchesPhoto(image)) *VCPhotoCreated = YES;
+    if (request && VCPhotoCreated) *VCPhotoCreated = YES;
     return request;
 }
 static id (*VCOrigURLRequest)(id, SEL, NSURL *);
 static id VCURLRequest(id cls, SEL cmd, NSURL *url) {
     id request = VCOrigURLRequest(cls, cmd, url);
-    if (request && VCPhotoCreated && VCMatchesPhoto(url)) *VCPhotoCreated = YES;
+    if (request && VCPhotoCreated) *VCPhotoCreated = YES;
     return request;
 }
 typedef void (*VCResourceIMP)(id, SEL, PHAssetResourceType, id, PHAssetResourceCreationOptions *);
@@ -970,7 +888,7 @@ static VCResourceIMP VCOrigDataResource, VCOrigFileResource;
 static void VCAddResource(id request, SEL cmd, PHAssetResourceType type, id source, PHAssetResourceCreationOptions *options) {
     VCResourceIMP original = cmd == @selector(addResourceWithType:data:options:) ? VCOrigDataResource : VCOrigFileResource;
     original(request, cmd, type, source, options);
-    if (type == PHAssetResourceTypePhoto && VCPhotoCreated && VCMatchesPhoto(source)) *VCPhotoCreated = YES;
+    if (type == PHAssetResourceTypePhoto && VCPhotoCreated) *VCPhotoCreated = YES;
 }
 
 static void VCInstallPhotoSaveHooks(void) {
@@ -1002,28 +920,6 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
         rocketbootstrap_distributedmessagingcenter_apply(center);
 
-        [NSNotificationCenter.defaultCenter addObserverForName:VC_SHUTTER_REQUEST object:nil queue:nil usingBlock:^(NSNotification *note) {
-            if (![note.object isKindOfClass:NSMutableDictionary.class]) return;
-            NSMutableDictionary *response = note.object;
-            @try {
-                // The bridge posts from a background thread. Serialize behind
-                // any previous save so a quick second tap reads the new cursor.
-                __block NSDictionary *reply;
-                dispatch_sync(VCSaveQueue, ^{
-                    @try {
-                        @synchronized (center) {
-                            reply = [center sendMessageAndReceiveReplyName:@"snapshot" userInfo:@{@"bundle":bundle}];
-                        }
-                    } @catch (NSException *e) { reply = @{@"error":@"snapshot-ipc"}; }
-                });
-                if ([reply[@"jpeg"] isKindOfClass:NSData.class] && [reply[@"jpeg"] length] &&
-                    [reply[@"jpeg"] length] <= 8 * 1024 * 1024 && [reply[@"token"] isKindOfClass:NSString.class] && [reply[@"token"] length]) {
-                    response[@"jpeg"] = reply[@"jpeg"];
-                    response[@"token"] = reply[@"token"];
-                } else response[@"error"] = reply[@"error"] ?: @"snapshot-unavailable";
-            } @catch (NSException *e) { response[@"error"] = @"snapshot-ipc"; }
-            VCTrace([NSString stringWithFormat:@"shutter snapshot: %@",response[@"error"] ?: @"ready"]);
-        }];
         [NSNotificationCenter.defaultCenter addObserverForName:VC_FRAME_SAVED object:nil queue:nil usingBlock:^(NSNotification *note) {
             if (![note.object isKindOfClass:NSString.class]) return;
             NSString *token = [note.object copy];
@@ -1060,15 +956,16 @@ __attribute__((constructor)) static void VCInitialize(void) {
         uint32_t notifyStatus = notify_register_dispatch(VC_PREVIEW_CHANGED_NOTIFICATION,
             &VCPreviewNotifyToken, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(int token) {
                 VCMarkPreviewDirty(NO);
+                VCRefreshCameraBadge();
             });
         if (notifyStatus != NOTIFY_STATUS_OK)
             NSLog(@"[VCAM_IOS] preview notification unavailable status=%u; polling remains active", notifyStatus);
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
             object:nil queue:nil usingBlock:^(NSNotification *note) {
                 VCMarkPreviewDirty(YES);
+                VCRefreshCameraBadge();
                 os_unfair_lock_lock(&VCPreviewLock);
                 BOOL hasPreview = VCPreviewWasAvailable;
-                VCReportedLiveFrame = NO;
                 os_unfair_lock_unlock(&VCPreviewLock);
                 VCTrace(hasPreview ? @"target active · preview cached" : @"target active · no cached preview");
             }];
@@ -1104,7 +1001,7 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        VCTrace(@"0.2.19 · hooks installed");
-        NSLog(@"[VCAM_IOS] v0.2.19 photo + live preview hooks installed %@", bundle);
+        VCTrace(@"0.2.22 · hooks installed");
+        NSLog(@"[VCAM_IOS] v0.2.22 photo + live preview hooks installed %@", bundle);
     }
 }

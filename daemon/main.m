@@ -21,7 +21,6 @@
         [VCStore logTransition:[NSString stringWithFormat:@"[TWEAK] %@ %@",bundle,event]];
         return @{@"logged":@YES};
     }
-    if ([name isEqualToString:@"snapshot"]) return [VCStore snapshotForBundle:bundle];
     if ([name isEqualToString:@"next"]) {
         return [VCStore nextForBundle:bundle];
     }
@@ -69,7 +68,7 @@
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        [VCStore logTransition:[NSString stringWithFormat:@"[DAEMON] 0.2.19 start pid=%d",NSProcessInfo.processInfo.processIdentifier]];
+        [VCStore logTransition:[NSString stringWithFormat:@"[DAEMON] 0.2.22 start pid=%d",NSProcessInfo.processInfo.processIdentifier]];
         VCServer *server = [VCServer new];
         server.awaitingPreview = [NSMutableSet set];
         CPDistributedMessagingCenter *center = VCCreateMessagingCenter(@"com.example.vcamios.ipc");
@@ -81,7 +80,6 @@ int main(int argc, char **argv) {
         [center registerForMessageName:@"status" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"transition" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"next" target:server selector:@selector(message:userInfo:)];
-        [center registerForMessageName:@"snapshot" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"frameSaved" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"preview" target:server selector:@selector(message:userInfo:)];
         [center runServerOnCurrentThread];
