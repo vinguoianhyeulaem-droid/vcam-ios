@@ -208,10 +208,13 @@
             [list addObject:identifier];
         }
         s[@"images"] = list;
-        // Publish the new list and select the first successful import together.
-        [s removeObjectForKey:@"lastAdvancedBundle"];
-        s[@"start"] = @(append ? before.count : 0);
-        s[@"cursors"] = @{};
+        // Appending leaves all existing indices valid. Keep the live cursors
+        // read under state.lock, including captures made while picking photos.
+        if (!append || !before.count) {
+            [s removeObjectForKey:@"lastAdvancedBundle"];
+            s[@"start"] = @0;
+            s[@"cursors"] = @{};
+        }
         ok = [s writeToFile:[self path] atomically:YES];
         if (ok) {
             [self removeOldImages:before keeping:list];

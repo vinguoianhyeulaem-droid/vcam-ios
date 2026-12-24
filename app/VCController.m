@@ -48,7 +48,6 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
 @property(nonatomic,assign) NSUInteger total;
 @property(nonatomic,assign) NSUInteger completed;
 @property(nonatomic,assign) NSUInteger ready;
-@property(nonatomic,assign) NSUInteger previewIndex;
 @property(nonatomic,assign) BOOL finished; // main thread only
 @property(nonatomic,strong) NSMutableString *trace;
 - (void)record:(NSString *)message;
@@ -56,7 +55,7 @@ static UIImage *VCScaledImage(UIImage *image,NSUInteger limit) {
 @end
 @implementation VCImportSession
 - (instancetype)init {
-    if((self=[super init])){_started=NSProcessInfo.processInfo.systemUptime;_trace=[NSMutableString string];_previewIndex=NSNotFound;}
+    if((self=[super init])){_started=NSProcessInfo.processInfo.systemUptime;_trace=[NSMutableString string];}
     return self;
 }
 - (void)record:(NSString *)message {
@@ -480,7 +479,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.11";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.12";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
@@ -634,7 +633,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         cell.identifier=nil;
         cell.picture.image=nil;
         cell.number.hidden=YES;
-        cell.contentView.layer.borderColor=UIColor.systemBlueColor.CGColor;
+        cell.contentView.layer.borderColor=UIColor.separatorColor.CGColor;
         cell.accessibilityLabel=@"Thêm ảnh";
         [self applyDebug:cell identifier:nil];
         return cell;
@@ -647,7 +646,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     NSString *suffix=importing?([self.importFailures containsObject:@(index)]?@" ×":entry?@"":@"…"):(thumbFailed?@" ✗":@"");
     cell.number.text=[NSString stringWithFormat:@"%lu%@",(unsigned long)index+1,suffix];
     cell.number.hidden=!importing && !self.multiple.on && !thumbFailed; // chế độ 1 ảnh: ẩn số thứ tự
-    BOOL selected=importing?self.importSession.previewIndex==index:[identifier isEqualToString:self.activeID];
+    BOOL selected=!importing && [identifier isEqualToString:self.activeID];
     cell.contentView.layer.borderColor=selected?UIColor.systemBlueColor.CGColor:UIColor.separatorColor.CGColor;
     cell.accessibilityLabel=[NSString stringWithFormat:@"Ảnh %lu%@",(unsigned long)index+1,selected?@", đang chọn":@""];
     if(!cell.deleteButton.hidden){
@@ -931,12 +930,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     else [self.importFailures addObject:@(index)];
     self.status.text=[NSString stringWithFormat:@"Đã nhận %lu/%lu ảnh · hoàn tất %lu yêu cầu",(unsigned long)session.ready,
         (unsigned long)session.total,(unsigned long)session.completed];
-    NSUInteger previous=session.previewIndex;
-    BOOL preview=entry && (previous==NSNotFound || index<previous);
-    if(preview)session.previewIndex=index;
-    NSMutableArray *paths=[NSMutableArray arrayWithObject:[NSIndexPath indexPathForItem:index inSection:0]];
-    if(preview && previous!=NSNotFound && previous!=index)[paths addObject:[NSIndexPath indexPathForItem:previous inSection:0]];
-    [self.thumbs reloadItemsAtIndexPaths:paths];
+    [self.thumbs reloadItemsAtIndexPaths:@[[NSIndexPath indexPathForItem:index inSection:0]]];
 
 }
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
@@ -976,9 +970,9 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
                 (unsigned long)(saved?entries.count:0),(unsigned long)results.count]];
             [[NSFileManager defaultManager] removeItemAtPath:staging error:nil];
             NSDictionary *committedState=[VCStore state];
-            // First image only. The daemon and app use the same per-ID lock;
+            // Current selection only. The daemon and app use the same per-ID lock;
             // whichever gets it first generates exactly one derivative.
-            NSString *first=saved ? entries.firstObject[@"id"] : nil;
+            NSString *first=saved ? [VCStore selectedImageInState:committedState] : nil;
             if(first && ![[VCStore imageURLForID:first].pathExtension isEqualToString:@"jpg"]){
                 NSBlockOperation *op=[NSBlockOperation blockOperationWithBlock:^{@autoreleasepool {
                     NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime;

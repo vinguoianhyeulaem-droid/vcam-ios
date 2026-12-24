@@ -502,7 +502,8 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
                 VCCachedVideoToken = token;
             }
         }
-        if (!available) {
+        BOOL disabled = VCPreviewActionForReply(reply, NO) == VCPreviewClear;
+        if (disabled || (!available && [reply[@"unchanged"] boolValue])) {
             VCCachedVideoJPEG = nil;
             VCCachedVideoToken = nil;
         }
@@ -530,11 +531,22 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
         CVPixelBufferRef old = NULL;
         CMVideoFormatDescriptionRef oldDesc = NULL;
         BOOL applied = NO;
+        VCPreviewAction action = VCPreviewActionForReply(reply, replacement && replacementDesc);
+        BOOL failed = !disabled && (!available || (render && !replacement));
+        if (render && !replacement) {
+            // Force a full JPEG reply on retry, without dropping the displayed pixels.
+            VCCachedVideoJPEG = nil;
+            VCCachedVideoToken = nil;
+        }
 
         os_unfair_lock_lock(&VCPreviewLock);
         if (generation == VCPreviewGeneration) {
-            VCPreviewWasAvailable = available;
-            if (!available || render) {
+            if (action != VCPreviewKeep) {
+                VCPreviewWasAvailable = action == VCPreviewReplace;
+                if (action == VCPreviewClear) {
+                    VCLastDeliveredToken = nil;
+                    VCLastDeliveredFrame = 0;
+                }
                 old = VCCachedVideoPixel;
                 oldDesc = VCCachedVideoDescription;
                 VCCachedVideoPixel = replacement;
@@ -565,6 +577,14 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
         if (oldDesc) CFRelease(oldDesc);
         if (replacement) CVPixelBufferRelease(replacement);
         if (replacementDesc) CFRelease(replacementDesc);
+        if (failed && !superseded) {
+            static NSTimeInterval lastFailureLog;
+            if (now - lastFailureLog > 3.0) {
+                lastFailureLog = now;
+                NSLog(@"[VCAM_IOS] preview retry %@ reason=%@ size=%zux%zu", bundle,
+                      reply[@"error"] ?: (render ? @"render" : @"IPC or invalid JPEG"), w, h);
+            }
+        }
         if (applied) NSLog(@"[VCAM_IOS] preview refreshed %@ %zux%zu ipc=%.1fms render=%.1fms total=%.1fms",
             bundle, w, h, (received-started)*1000, (now-received)*1000, (now-started)*1000);
     }
@@ -595,13 +615,20 @@ static void VCMarkPreviewDirty(BOOL foreground) {
     os_unfair_lock_unlock(&VCPreviewLock);
 }
 
-static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description, NSString **frameToken) {
-    if (description) *description = NULL;
-    if (!w || !h || w > 4096 || h > 4096 || !description) return NULL;
+static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt, CMVideoFormatDescriptionRef *description, NSString **frameToken, BOOL *activePreview) {
+    *description = NULL;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     CVPixelBufferRef outBuf = NULL;
 
     os_unfair_lock_lock(&VCPreviewLock);
+    *activePreview = VCPreviewWasAvailable;
+    if (!w || !h || w > 4096 || h > 4096) {
+        // Keep polling the previous valid spec so disabling VCAM still works.
+        VCPreviewLastFrame = now;
+        if (now >= VCPreviewNextPoll) VCQueuePreviewRefreshLocked(now);
+        os_unfair_lock_unlock(&VCPreviewLock);
+        return NULL;
+    }
     if (VCPreviewDesiredW != w || VCPreviewDesiredH != h || VCPreviewDesiredFmt != fmt) {
         VCPreviewDesiredW = w;
         VCPreviewDesiredH = h;
@@ -645,8 +672,12 @@ static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, 
 
     CMVideoFormatDescriptionRef videoDesc = NULL;
     NSString *frameToken = nil;
-    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc, &frameToken);
+    BOOL activePreview = NO;
+    CVPixelBufferRef repBuf = VCCopyCachedPreviewBuffer(w, h, fmt, &videoDesc, &frameToken, &activePreview);
     if (!repBuf) {
+        // During format changes, skip incompatible frames until the new render
+        // is ready. Never substitute the live camera for a previously active preview.
+        if (activePreview) return;
         ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, sampleBuffer, connection);
         return;
     }
@@ -666,8 +697,6 @@ static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, 
             if (frameToken.length)
                 CMSetAttachment(repSample, VC_FRAME_TOKEN_KEY, (__bridge CFStringRef)frameToken, kCMAttachmentMode_ShouldNotPropagate);
             ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, repSample, connection);
-        } else {
-            ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, sampleBuffer, connection);
         }
     } @finally {
         if (repSample) CFRelease(repSample);
@@ -851,6 +880,6 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        NSLog(@"[VCAM_IOS] v0.2.11 photo + live preview hooks installed %@", bundle);
+        NSLog(@"[VCAM_IOS] v0.2.12 photo + live preview hooks installed %@", bundle);
     }
 }
