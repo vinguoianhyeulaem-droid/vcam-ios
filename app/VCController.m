@@ -469,6 +469,63 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 @property(nonatomic,strong) NSMutableSet<NSNumber *> *importFailures;
 
 @end
+@interface VCTransitionViewer : UIViewController
+@property(nonatomic,strong) UITextView *report;
+@property(nonatomic,strong) dispatch_queue_t worker;
+@end
+
+@implementation VCTransitionViewer
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title=@"Nhật ký chuyển ảnh";
+    self.report=[UITextView new];
+    self.report.editable=NO;
+    self.report.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    self.report.backgroundColor=UIColor.systemBackgroundColor;
+    self.report.textContainerInset=UIEdgeInsetsMake(12,10,12,10);
+    self.view=self.report;
+    self.navigationItem.rightBarButtonItems=@[
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reloadLog)],
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemTrash target:self action:@selector(clearLog)]];
+    self.navigationItem.titleView=[UIButton buttonWithType:UIButtonTypeSystem];
+    UIButton *copyButton=(UIButton *)self.navigationItem.titleView;
+    [copyButton setTitle:@"Sao chép log" forState:UIControlStateNormal];
+    [copyButton addTarget:self action:@selector(copyLog) forControlEvents:UIControlEventTouchUpInside];
+    [copyButton sizeToFit];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onResume:)
+        name:UIApplicationDidBecomeActiveNotification object:nil];
+    [self reloadLog];
+}
+- (void)onResume:(NSNotification *)note { [self reloadLog]; }
+- (void)reloadLog {
+    dispatch_async(self.worker,^{
+        NSString *text=[@"VCAM 0.2.13 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
+        dispatch_async(dispatch_get_main_queue(),^{
+            self.report.text=text;
+            [self.report scrollRangeToVisible:NSMakeRange(text.length-1,1)];
+        });
+    });
+}
+- (void)copyLog {
+    if(!self.report.text.length)return;
+    UIPasteboard.generalPasteboard.string=self.report.text;
+    UIButton *button=(UIButton *)self.navigationItem.titleView;
+    [button setTitle:@"Đã chép" forState:UIControlStateNormal];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        [button setTitle:@"Sao chép log" forState:UIControlStateNormal];
+    });
+}
+- (void)clearLog {
+    dispatch_async(self.worker,^{
+        BOOL ok=[VCStore clearTransitions];
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(ok)[self reloadLog];
+            else self.report.text=@"Không xóa được nhật ký.";
+        });
+    });
+}
+@end
+
 @implementation VCController
 - (UIButton *)button:(NSString *)title action:(SEL)action {
     UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:title forState:UIControlStateNormal];[b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];return b;
@@ -479,7 +536,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.12";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.13";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
@@ -541,6 +598,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 - (void)resumeSelection:(NSNotification *)notification {
+    dispatch_async(self.worker,^{[VCStore logTransition:@"[VCAM] Trở lại ứng dụng"];});
     if(!self.busy && !self.movingImage)[self refresh];
 }
 - (void)viewWillAppear:(BOOL)animated {[super viewWillAppear:animated];if(!self.busy)[self refresh];}
@@ -860,6 +918,10 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.advanceAfterCapture.on=state[@"advanceAfterCapture"] ? [state[@"advanceAfterCapture"] boolValue] : YES;
     [self.target setTitle:[NSString stringWithFormat:@"Chọn app target · %lu app",(unsigned long)[state[@"targets"] count]] forState:UIControlStateNormal];
     NSString *selected=[VCStore selectedImageInState:state];
+    NSString *selection=[NSString stringWithFormat:@"[VCAM] Viền chọn %lu/%lu · target gần nhất: %@ · tự chuyển: %@",
+        selected?(unsigned long)[ids indexOfObject:selected]+1:0UL,(unsigned long)ids.count,
+        state[@"lastAdvancedBundle"] ?: @"-",self.advanceAfterCapture.on?@"bật":@"tắt"];
+    dispatch_async(self.worker,^{[VCStore logTransition:selection];});
     BOOL changed=selected && ![selected isEqualToString:self.activeID];
     self.activeID=selected;
     [self.displayQueue cancelAllOperations];[self.pendingThumbs removeAllObjects];[self.thumbFailures removeAllObjects];++self.renderGeneration;
@@ -1178,6 +1240,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
         self.busy=YES;[self updateBusyUI];
         dispatch_async(self.worker,^{
             BOOL ok=[VCStore selectImageForTargets:identifier];
+            [VCStore logTransition:ok?@"[VCAM] Chọn thủ công OK":@"[VCAM] Chọn thủ công thất bại"];
             dispatch_async(dispatch_get_main_queue(),^{
                 self.busy=NO;
                 if(ok)self.activeID=identifier;
@@ -1203,6 +1266,11 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 }
 - (void)menu {
     if(self.busy){[self importReport];return;}UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tùy chọn" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Nhật ký chuyển ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+        VCTransitionViewer *viewer=[VCTransitionViewer new];
+        viewer.worker=self.worker;
+        [self.navigationController pushViewController:viewer animated:YES];
+    }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Nhật ký nhập ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self importReport];}];}]];
     [a addAction:[UIAlertAction actionWithTitle:@"Nhập hoặc thay bộ ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self dismissViewControllerAnimated:YES completion:^{[self choose];}];}]];
     [a addAction:[UIAlertAction actionWithTitle:self.debugOverlay?@"Tắt log trên ảnh":@"Bật log trên ảnh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){self.debugOverlay=!self.debugOverlay;[NSUserDefaults.standardUserDefaults setBool:self.debugOverlay forKey:@"VCDebugOverlay"];[self refreshDebugOverlays];}]];

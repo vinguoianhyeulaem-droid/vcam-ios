@@ -42,6 +42,54 @@
     return s;
 }
 
+// Separate lock/file: diagnostics never modify the cursor or post a preview
+// notification. Only the app and daemon access this directory.
++ (NSString *)transitionPath {
+    return [[self directory] stringByAppendingPathComponent:@"transitions.plist"];
+}
+
++ (BOOL)writeTransition:(NSString *)event {
+    NSString *path = [self transitionPath];
+    int fd = open([path stringByAppendingString:@".lock"].fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
+    if (fd < 0) return NO;
+    @try {
+        if (flock(fd, LOCK_EX) != 0) return NO;
+        if (!event) return [@[] writeToFile:path atomically:YES];
+        NSMutableArray *rows = [NSMutableArray arrayWithContentsOfFile:path] ?: [NSMutableArray array];
+        NSDateFormatter *clock = [NSDateFormatter new];
+        clock.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        clock.dateFormat = @"MM-dd HH:mm:ss.SSS";
+        [rows addObject:[NSString stringWithFormat:@"%@ %@", [clock stringFromDate:NSDate.date], event]];
+        if (rows.count > 200) [rows removeObjectsInRange:NSMakeRange(0, rows.count - 200)];
+        return [rows writeToFile:path atomically:YES];
+    } @finally { close(fd); }
+}
+
++ (void)logTransition:(NSString *)event {
+    if (event.length && ![self writeTransition:event]) NSLog(@"[VCAM_IOS] transition log write failed");
+}
+
++ (BOOL)clearTransitions { return [self writeTransition:nil]; }
+
++ (NSString *)transitionReport {
+    NSDictionary *s = [self state];
+    NSArray *ids = s[@"images"];
+    NSString *selected = [self selectedImageInState:s];
+    NSMutableString *report = [NSMutableString stringWithFormat:
+        @"VCAM %@ · tự chuyển %@ · ảnh %lu/%lu\n",
+        [s[@"enabled"] boolValue] ? @"BẬT" : @"TẮT",
+        !s[@"advanceAfterCapture"] || [s[@"advanceAfterCapture"] boolValue] ? @"BẬT" : @"TẮT",
+        selected ? (unsigned long)[ids indexOfObject:selected]+1 : 0UL, (unsigned long)ids.count];
+    if (![s[@"targets"] count]) [report appendString:@"Chưa chọn app target\n"];
+    for (NSString *target in s[@"targets"]) {
+        NSNumber *cursor = s[@"cursors"][target] ?: s[@"start"];
+        [report appendFormat:@"%@ → ảnh %lu\n",target,ids.count ? (unsigned long)(cursor.unsignedIntegerValue % ids.count)+1 : 0UL];
+    }
+    NSArray *rows = [NSArray arrayWithContentsOfFile:[self transitionPath]];
+    [report appendFormat:@"\n%@", rows.count ? [rows componentsJoinedByString:@"\n"] : @"Chưa có sự kiện."];
+    return report;
+}
+
 + (NSString *)selectedImageInState:(NSDictionary *)state {
     NSArray *images = state[@"images"];
     if (!images.count) return nil;
@@ -413,6 +461,7 @@
     if (fd < 0) return @{@"error": @"store-lock"};
     NSDictionary *result = nil;
     BOOL cursorChanged = NO;
+    NSUInteger index = 0, count = 0;
     @try {
         NSMutableDictionary *s = [self read];
         NSArray *ids = s[@"images"];
@@ -421,7 +470,8 @@
         } else {
             NSMutableDictionary *cursors = [s[@"cursors"] mutableCopy] ?: [NSMutableDictionary dictionary];
             NSNumber *saved = cursors[bundle];
-            NSUInteger index = VCSequenceIndex(ids.count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
+            count = ids.count;
+            index = VCSequenceIndex(count, saved != nil, saved.unsignedIntegerValue, [s[@"start"] unsignedIntegerValue]);
             // Compare and advance under the same lock. A saved video frame
             // already has its pixels, so don't decode or transfer another JPEG.
             NSData *data = token ? nil : [self dataForID:ids[index]];
@@ -455,6 +505,13 @@
         close(fd);
     }
     if (cursorChanged) VCPostPreviewChanged();
+    if (count) {
+        NSString *outcome = result[@"error"] ?: (cursorChanged ? @"đã lưu cursor" :
+            (count == 1 ? @"giữ: chỉ 1 ảnh" : @"giữ: tắt tự chuyển"));
+        [self logTransition:[NSString stringWithFormat:@"[STORE] %@ t=%.3f %@ %lu → %lu/%lu · %@",
+            bundle, NSProcessInfo.processInfo.systemUptime, token ? @"frameSaved" : @"next", (unsigned long)index+1,
+            (unsigned long)(cursorChanged ? VCSequenceNext(count,index) : index)+1, (unsigned long)count, outcome]];
+    }
     return result;
 }
 

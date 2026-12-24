@@ -73,6 +73,24 @@ static CIContext *VCSharedCIContext(void) {
     return ctx;
 }
 
+// Never wait on diagnostic IPC in a camera callback. The daemon filters targets.
+static void VCTrace(NSString *event) {
+    if (!center || !bundle.length) return;
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("com.example.vcamios.trace", DISPATCH_QUEUE_SERIAL); });
+    NSString *line = [NSString stringWithFormat:@"t=%.3f %@",NSProcessInfo.processInfo.systemUptime,event];
+    dispatch_async(queue, ^{
+        @try {
+            @synchronized (center) {
+                NSDictionary *reply = [center sendMessageAndReceiveReplyName:@"transition"
+                    userInfo:@{@"bundle":bundle, @"event":line}];
+                if (!reply) NSLog(@"[VCAM_IOS] trace IPC unavailable: %@",line);
+            }
+        } @catch (NSException *e) { NSLog(@"[VCAM_IOS] trace IPC exception: %@",line); }
+    });
+}
+
 static BOOL VCEnabled(void) {
     if (!center || !bundle.length) return NO;
     @try {
@@ -98,9 +116,11 @@ static NSData *VCNext(void) {
         @synchronized (center) {
             NSDictionary *r = [center sendMessageAndReceiveReplyName:@"next" userInfo:@{@"bundle": bundle}];
             NSData *data = r[@"jpeg"];
+            VCTrace([NSString stringWithFormat:@"next reply=%@ bytes=%lu",r[@"error"] ?: (r ? @"OK" : @"no IPC"),(unsigned long)data.length]);
             return ([data isKindOfClass:NSData.class] && data.length > 0 && data.length <= 8 * 1024 * 1024) ? data : nil;
         }
     } @catch (NSException *e) {
+        VCTrace(@"next IPC exception");
         NSLog(@"[VCAM_IOS] IPC error %@", e.reason);
         return nil;
     }
@@ -320,6 +340,7 @@ static void VCInstallPhotoHooks(Class cls) {
 }
 
 - (void)captureOutput:(AVCapturePhotoOutput *)output didFinishProcessingPhoto:(AVCapturePhoto *)photo error:(NSError *)error {
+    VCTrace([NSString stringWithFormat:@"photo callback raw=%d error=%ld",photo.isRawPhoto,(long)error.code]);
     if (!error && !photo.isRawPhoto) {
         @synchronized (self) {
             if (!self.requested) {
@@ -346,6 +367,7 @@ previewPhotoSampleBuffer:(CMSampleBufferRef)preview
 resolvedSettings:(AVCaptureResolvedPhotoSettings *)settings
 bracketSettings:(AVCaptureBracketedStillImageSettings *)bracket
 error:(NSError *)error {
+    VCTrace([NSString stringWithFormat:@"legacy callback sample=%d error=%ld",sample!=NULL,(long)error.code]);
     if (!error && sample) {
         @synchronized (self) {
             if (!self.requested) {
@@ -388,7 +410,9 @@ static void (*originalCapture)(AVCapturePhotoOutput *, SEL, AVCapturePhotoSettin
 static void VCCapture(AVCapturePhotoOutput *output, SEL cmd, AVCapturePhotoSettings *settings, id<AVCapturePhotoCaptureDelegate> delegate) {
     BOOL modern = [delegate respondsToSelector:@selector(captureOutput:didFinishProcessingPhoto:error:)];
     BOOL legacy = [delegate respondsToSelector:@selector(captureOutput:didFinishProcessingPhotoSampleBuffer:previewPhotoSampleBuffer:resolvedSettings:bracketSettings:error:)];
-    if ((!modern && !legacy) || !VCEnabled()) {
+    BOOL enabled = (modern || legacy) && VCEnabled();
+    VCTrace([NSString stringWithFormat:@"capture request modern=%d legacy=%d enabled=%d",modern,legacy,enabled]);
+    if (!enabled) {
         originalCapture(output, cmd, settings, delegate);
         return;
     }
@@ -429,6 +453,7 @@ static void VCStill(id self, SEL cmd, AVCaptureConnection *connection, void (^co
     }
     VCNoteCamera(VCDeviceForConnection(connection));
     originalStill(self, cmd, connection, ^(CMSampleBufferRef sample, NSError *error) {
+        VCTrace([NSString stringWithFormat:@"still callback sample=%d error=%ld",sample!=NULL,(long)error.code]);
         NSData *jpeg = (!error && sample) ? VCNext() : nil;
         CMSampleBufferRef replacement = jpeg ? VCSample(jpeg, sample) : NULL;
         if (replacement) NSLog(@"[VCAM_IOS] substituted still image sample %@", bundle);
@@ -479,6 +504,7 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
         NSDictionary *reply = VCPreviewReply(VCCachedVideoToken);
         NSTimeInterval received = NSProcessInfo.processInfo.systemUptime;
         if ([reply[@"retry"] boolValue]) {
+            VCTrace(@"preview retry: selection-changed");
             // A new selection raced with a previous decode. Preserve the old
             // frame and issue another asynchronous request, not a black flash.
             os_unfair_lock_lock(&VCPreviewLock);
@@ -510,6 +536,7 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
 
         // Snapshot whether the current pixel buffer already represents this exact image and format.
         os_unfair_lock_lock(&VCPreviewLock);
+        BOOL wasActive = VCPreviewWasAvailable;
         BOOL matches = VCCachedVideoPixel && VCCachedVideoDescription && VCCachedVideoW == w && VCCachedVideoH == h && VCCachedVideoFmt == fmt;
         BOOL superseded = generation != VCPreviewGeneration;
         os_unfair_lock_unlock(&VCPreviewLock);
@@ -581,10 +608,13 @@ static void VCRefreshPreview(uint64_t generation, size_t w, size_t h, OSType fmt
             static NSTimeInterval lastFailureLog;
             if (now - lastFailureLog > 3.0) {
                 lastFailureLog = now;
+                if (wasActive || available) VCTrace([NSString stringWithFormat:@"preview retry: %@",reply[@"error"] ?: (render ? @"render" : @"IPC/JPEG")]);
                 NSLog(@"[VCAM_IOS] preview retry %@ reason=%@ size=%zux%zu", bundle,
                       reply[@"error"] ?: (render ? @"render" : @"IPC or invalid JPEG"), w, h);
             }
         }
+        if (applied) VCTrace([NSString stringWithFormat:@"preview ready %@ · %zux%zu",reply[@"index"] ? @([reply[@"index"] unsignedIntegerValue]+1) : @"cached",w,h]);
+        if (wasActive && disabled && !superseded) VCTrace(@"preview disabled");
         if (applied) NSLog(@"[VCAM_IOS] preview refreshed %@ %zux%zu ipc=%.1fms render=%.1fms total=%.1fms",
             bundle, w, h, (received-started)*1000, (now-received)*1000, (now-started)*1000);
     }
@@ -645,8 +675,6 @@ static CVPixelBufferRef VCCopyCachedPreviewBuffer(size_t w, size_t h, OSType fmt
         outBuf = (CVPixelBufferRef)CFRetain(VCCachedVideoPixel);
         *description = (CMVideoFormatDescriptionRef)CFRetain(VCCachedVideoDescription);
         *frameToken = VCRenderedVideoToken;
-        VCLastDeliveredToken = VCRenderedVideoToken;
-        VCLastDeliveredFrame = now;
     }
     os_unfair_lock_unlock(&VCPreviewLock);
     return outBuf;
@@ -696,6 +724,13 @@ static void VCDidOutputSampleBuffer(id self, SEL _cmd, AVCaptureOutput *output, 
         if (repSample) {
             if (frameToken.length)
                 CMSetAttachment(repSample, VC_FRAME_TOKEN_KEY, (__bridge CFStringRef)frameToken, kCMAttachmentMode_ShouldNotPropagate);
+            NSTimeInterval delivered = NSProcessInfo.processInfo.systemUptime;
+            os_unfair_lock_lock(&VCPreviewLock);
+            BOOL firstFrame = VCLastDeliveredToken != frameToken || delivered - VCLastDeliveredFrame > 1.5;
+            VCLastDeliveredToken = frameToken;
+            VCLastDeliveredFrame = delivered;
+            os_unfair_lock_unlock(&VCPreviewLock);
+            if (firstFrame) VCTrace(@"preview → video delegate");
             ((void (*)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *))orig)(self, _cmd, output, repSample, connection);
         }
     } @finally {
@@ -733,9 +768,13 @@ static void VCSetSampleBufferDelegate(AVCaptureVideoDataOutput *self, SEL _cmd, 
 static NSString *VCPhotoSaveCandidate(void) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     os_unfair_lock_lock(&VCPreviewLock);
-    NSString *token = VCPreviewWasAvailable && now - VCLastDeliveredFrame < 1.5 &&
-        (!VCLastStillRequest || now - VCLastStillRequest > 5.0) ? VCLastDeliveredToken : nil;
+    double age = now - VCLastDeliveredFrame;
+    BOOL recentStill = VCLastStillRequest && now - VCLastStillRequest <= 5.0;
+    BOOL activePreview = VCPreviewWasAvailable;
+    NSString *token = activePreview && age < 1.5 && !recentStill ? VCLastDeliveredToken : nil;
     os_unfair_lock_unlock(&VCPreviewLock);
+    VCTrace([NSString stringWithFormat:@"PhotoKit begin: %@ · frameAge=%.3fs",
+        token ? @"candidate" : !activePreview ? @"no preview" : recentStill ? @"still <5s" : age>=1.5 ? @"frame >=1.5s" : @"no token",age]);
     return token;
 }
 
@@ -758,6 +797,7 @@ static void VCChanges(id library, SEL cmd, dispatch_block_t changes, VCPhotosCom
     if (!token) { VCOrigChanges(library, cmd, changes, completion); return; }
     __block BOOL created = NO;
     VCOrigChanges(library, cmd, ^{ created = VCTrackChanges(changes); }, ^(BOOL success, NSError *error) {
+        VCTrace([NSString stringWithFormat:@"PhotoKit async success=%d photo=%d error=%ld",success,created,(long)error.code]);
         if (success && created) VCFrameSaved(token);
         if (completion) completion(success, error);
     });
@@ -769,6 +809,7 @@ static BOOL VCChangesWait(id library, SEL cmd, dispatch_block_t changes, NSError
     if (!token) return VCOrigChangesWait(library, cmd, changes, error);
     __block BOOL created = NO;
     BOOL success = VCOrigChangesWait(library, cmd, ^{ created = VCTrackChanges(changes); }, error);
+    VCTrace([NSString stringWithFormat:@"PhotoKit sync success=%d photo=%d",success,created]);
     if (success && created) VCFrameSaved(token);
     return success;
 }
@@ -825,6 +866,7 @@ __attribute__((constructor)) static void VCInitialize(void) {
             if (![note.object isKindOfClass:NSString.class]) return;
             NSString *token = [note.object copy];
             if (!token.length || token.length > 512) return;
+            VCTrace(@"frameSaved event → daemon");
             dispatch_async(VCVideoCacheQueue, ^{
                 @try {
                     NSDictionary *reply;
@@ -833,8 +875,10 @@ __attribute__((constructor)) static void VCInitialize(void) {
                             userInfo:@{@"bundle": bundle, @"token": token}];
                     }
                     if ([reply[@"advanced"] boolValue]) VCMarkPreviewDirty(YES);
+                    VCTrace([NSString stringWithFormat:@"frameSaved advanced=%@ result=%@",reply[@"advanced"] ?: @"-",reply[@"error"] ?: (reply ? @"OK" : @"no IPC")]);
                     NSLog(@"[VCAM_IOS] frameSaved %@ advanced=%@ error=%@", bundle, reply[@"advanced"], reply[@"error"]);
                 } @catch (NSException *e) {
+                    VCTrace(@"frameSaved IPC exception");
                     NSLog(@"[VCAM_IOS] frameSaved IPC error %@", e.reason);
                 }
             });
@@ -847,7 +891,13 @@ __attribute__((constructor)) static void VCInitialize(void) {
         if (notifyStatus != NOTIFY_STATUS_OK)
             NSLog(@"[VCAM_IOS] preview notification unavailable status=%u; polling remains active", notifyStatus);
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-            object:nil queue:nil usingBlock:^(NSNotification *note) { VCMarkPreviewDirty(YES); }];
+            object:nil queue:nil usingBlock:^(NSNotification *note) {
+                VCMarkPreviewDirty(YES);
+                os_unfair_lock_lock(&VCPreviewLock);
+                BOOL hasPreview = VCPreviewWasAvailable;
+                os_unfair_lock_unlock(&VCPreviewLock);
+                if (hasPreview) VCTrace(@"target active · preview cached");
+            }];
 
         MSHookMessageEx(AVCapturePhotoOutput.class,
                         @selector(capturePhotoWithSettings:delegate:),
@@ -880,6 +930,6 @@ __attribute__((constructor)) static void VCInitialize(void) {
         }
 
         VCCameraNoticeInstall();
-        NSLog(@"[VCAM_IOS] v0.2.12 photo + live preview hooks installed %@", bundle);
+        NSLog(@"[VCAM_IOS] v0.2.13 photo + live preview hooks installed %@", bundle);
     }
 }

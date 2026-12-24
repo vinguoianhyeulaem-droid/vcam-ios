@@ -1,8 +1,23 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 rootless · phiên bản 0.2.12 (build 12) · bản trước trên main: [23895bd](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/23895bd).**
+**Cập nhật 24/12/2026 · iOS 15 rootless · phiên bản 0.2.13 (build 13) · bản trước trên main: [71264bf](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/71264bf).**
 
-**Đang kiểm tra:** người dùng báo sau khi chụp ảnh 1, lúc chuyển sang ảnh 2 có khi target hiện camera thật. Bản 0.2.12 giữ preview khi lỗi tạm thời, giữ vị trí khi thêm ảnh và chỉ tô xanh ảnh đang chọn. Chưa xác nhận trên iPhone. Cần kiểm tra cả ảnh đã lưu lẫn preview với app tự viết theo luồng Timestamp.
+**Đang kiểm tra:** người dùng báo ảnh lại không tự chuyển. Bản 0.2.13 bổ sung nhật ký để xác định bước bị dừng, chưa kết luận nguyên nhân hoặc xác nhận hết lỗi trên iPhone.
+
+## Lấy nhật ký chuyển ảnh
+
+1. Cài bản mới, đóng hẳn rồi mở lại app target để nạp tweak mới. Trong VCAM bật tự chuyển, chọn ảnh 1 trong ít nhất 3 ảnh khác nhau.
+2. Mở **☰ → Nhật ký chuyển ảnh**, bấm thùng rác để xóa log cũ (không xóa ảnh). Mở target, chụp 2 lần cách nhau khoảng 2 giây, ghi lại ảnh nào đã lưu và preview sau mỗi lần.
+3. Quay lại màn hình nhật ký, bấm làm mới rồi **Sao chép log**. Log giữ 200 dòng gần nhất trên máy, có bundle ID, trạng thái và số ảnh, không ghi nội dung ảnh hay token. Rà lại bundle ID trước khi chia sẻ.
+
+| Dấu hiệu | Cần đối chiếu |
+|---|---|
+| Có preview nhưng không có `capture request`, `still callback`, `PhotoKit begin` hoặc `frameSaved event` | Chưa thấy sự kiện qua các đường đang theo dõi. Kiểm tra API lưu thật của app và đường IPC; không suy ra chắc chắn app chưa chụp. |
+| `PhotoKit begin` nhưng không có `frameSaved` | Xem lý do lọc, tuổi frame, `success` và `photo`. |
+| `[STORE] ... next 1 → 2/3` hoặc `frameSaved 1 → 2/3` | Daemon đã lưu vị trí mới. Nếu vẫn 1 → 1, xem lý do giữ hoặc mã lỗi ở cuối dòng. |
+| Cursor đã đổi nhưng ảnh chưa đổi | Tìm `preview retry`, `preview ready`, `preview → video delegate` và `[VCAM] Viền chọn`. Dựng xong không đồng nghĩa target đã hiển thị. |
+
+Thời gian đầu dòng là lúc ghi log. Dòng tweak gửi bất đồng bộ, có thể đến sau dòng store; so sánh `t=` (giây từ lúc máy khởi động) để xem thứ tự phát sinh. Nếu IPC mất hoàn toàn, dòng tweak có thể chỉ có trong log hệ thống với tiền tố `[VCAM_IOS]`.
 
 ## Kiểm tra nhanh
 
@@ -14,7 +29,7 @@
 | Đang ở B, thêm D, E. Thử cả chọn B bằng tay và tự chuyển từ A. | Thứ tự A–E, vẫn chọn **B** (2/5), target vẫn nhận B. Chỉ B có viền xanh, không tô xanh ô thêm ảnh hoặc ảnh đang nhập. Mỗi ảnh đã lưu có nút × đỏ. |
 | Chụp A → B khi B chưa được chuẩn hóa, sau đó tắt VCAM. | Khi chờ, giữ A hoặc tạm ngừng gửi khung khác định dạng, rồi hiện B. Khi tắt, trả camera thật. |
 
-Khi báo lỗi, ghi **mã commit đã cài**, ảnh thực sự lưu, ảnh trên preview và số ô đang chọn khi quay lại VCAM. Bản này hiển thị VCAM iOS 0.2.12; các bản trước cùng hiển thị 0.2.11.
+Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh trên preview và số ô đang chọn khi quay lại VCAM.
 
 ## Nếu vẫn không chuyển
 
@@ -30,12 +45,13 @@ Khi báo lỗi, ghi **mã commit đã cài**, ảnh thực sự lưu, ảnh trê
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [GitHub Actions](https://github.com/vinguoianhyeulaem-droid/vcam-ios/actions) → chọn đúng commit → tải artifact `VCAM-iOS-rootless` nếu build thành công. [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh build 0.2.12 trên iPhone.
+- **Build:** [GitHub Actions](https://github.com/vinguoianhyeulaem-droid/vcam-ios/actions) → chọn đúng commit → tải artifact `VCAM-iOS-rootless` nếu build thành công. [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh build 0.2.13 trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.13 | Nhật ký chuyển ảnh riêng cho tweak, daemon và giao diện VCAM; có làm mới, sao chép và xóa. |
 | 24/12/2026 | 0.2.12 | Thêm vào cuối giữ vị trí từng target, chỉ viền xanh ảnh được chọn; giữ preview trong lúc chờ khung thay thế. |
 | 24/12/2026 | `23895bd` | Bổ sung nhận diện lưu ảnh PhotoKit; thêm ảnh chọn ảnh mới đầu tiên thay vì giữ ảnh cũ; hiện nút × đỏ. |
 | 23/12/2026 | `e1d9bcd` | Đồng bộ viền xanh, số thứ tự và cuộn tới ảnh kế tiếp khi quay lại VCAM. Không tự tạo sự kiện chụp. |

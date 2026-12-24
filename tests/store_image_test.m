@@ -132,6 +132,12 @@ int main(void) {
         NSDictionary *following=[VCTestStore previewForBundle:@"test.target" knownToken:frameToken];
         Check([following[@"index"] isEqual:@2] && [following[@"jpeg"] length],@"next preview after snapshot");
         Check([[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:third[@"id"]],@"saved video frame updates highlight exactly once");
+        NSDictionary *beforeReport=[VCTestStore state];
+        NSString *report=[VCTestStore transitionReport];
+        Check([report containsString:@"frameSaved 2 → 3/3"] && [report containsString:@"stale-frame"],@"trace captures successful and duplicate saves");
+        Check([report containsString:@"next 3 → 3/3"] && ![report containsString:frameToken],@"held frames logged without token");
+        Check([VCTestStore clearTransitions] && ![[VCTestStore transitionReport] containsString:@"[STORE]"],@"clear transition history");
+        Check([[VCTestStore state] isEqual:beforeReport],@"report and clear leave cursor intact");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@NO;}],@"pause video advance");
         Check([[VCTestStore frameSavedForBundle:@"test.target" token:following[@"token"]][@"advanced"] isEqual:@NO],@"hold saved frame");
         Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@YES;}],@"resume video advance");

@@ -12,6 +12,14 @@
     if (![bundle isKindOfClass:NSString.class] || bundle.length > 256) {
         return @{@"error": @"bundle"};
     }
+    if ([name isEqualToString:@"transition"]) {
+        NSString *event = info[@"event"];
+        if (![event isKindOfClass:NSString.class] || !event.length || event.length > 240 ||
+            [event rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+            ![[VCStore state][@"targets"] containsObject:bundle]) return @{@"logged":@NO};
+        [VCStore logTransition:[NSString stringWithFormat:@"[TWEAK] %@ %@",bundle,event]];
+        return @{@"logged":@YES};
+    }
     if ([name isEqualToString:@"next"]) {
         return [VCStore nextForBundle:bundle];
     }
@@ -45,6 +53,7 @@ int main(int argc, char **argv) {
         }
         rocketbootstrap_distributedmessagingcenter_apply(center);
         [center registerForMessageName:@"status" target:server selector:@selector(message:userInfo:)];
+        [center registerForMessageName:@"transition" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"next" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"frameSaved" target:server selector:@selector(message:userInfo:)];
         [center registerForMessageName:@"preview" target:server selector:@selector(message:userInfo:)];
