@@ -32,14 +32,9 @@ Kết quả yêu cầu trả về trên main queue. Chỉ xác nhận một lầ
 
 ## Chọn gói cài đặt
 
-[GitHub Actions](https://github.com/vinguoianhyeulaem-droid/vcam-ios/actions) chạy hai job độc lập khi push hoặc chạy thủ công. Tải artifact đúng môi trường, giải nén và chỉ cài **một** DEB. Hai gói dùng cùng package ID.
+[GitHub Actions](https://github.com/vinguoianhyeulaem-droid/vcam-ios/actions) chỉ build **Rootless arm64** khi push hoặc chạy thủ công. Tải artifact `VCAM-iOS-rootless`, giải nén để lấy DEB `iphoneos-arm64`. Workflow vẫn kiểm tra kiến trúc gói và từng binary.
 
-| Môi trường | Artifact | Architecture của DEB |
-|---|---|---|
-| Rootless thông thường | `VCAM-iOS-rootless` | `iphoneos-arm64` |
-| RootHide | `VCAM-iOS-roothide-arm64e` | `iphoneos-arm64e` |
-
-Job RootHide dùng [Theos của RootHide](https://github.com/roothide/theos) và [script chuẩn bị](scripts/prepare-roothide.sh) để tạo bản sao riêng cho scheme `roothide`. Theo [quy ước đường dẫn RootHide](https://github.com/roothide/Developer/blob/main/roothide.md), script và plist dùng đường dẫn theo jbroot; thư mục dữ liệu iOS dùng tiền tố `/rootfs` khi truy cập từ bootstrap. Bản rootless vẫn dùng `/var/jb`. Cả hai job kiểm tra kiến trúc DEB và từng binary trước khi upload.
+**Tạm dừng RootHide arm64e (24/12/2026):** bản build trực tiếp bị báo văng khi mở và mất thêm thời gian build. Với RootHide, tạm dùng patch trên thiết bị để chuyển đổi gói Rootless trước khi cài. Chưa xác minh gói chuyển đổi khắc phục lỗi văng. Đã giữ [script chuẩn bị](scripts/prepare-roothide.sh) và chú thích phần cấu hình RootHide trong [workflow](.github/workflows/build.yml) để có thể bật lại.
 
 **Lịch sử:** trên 0.2.13, VCAM hiện 3/3 nhưng target đứng ở ảnh 2. Bản 0.2.14 tách hàng đợi báo lưu và bổ sung kiểm tra sau 350 ms và 1 giây.
 

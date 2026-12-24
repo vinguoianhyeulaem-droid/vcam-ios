@@ -20,10 +20,11 @@ jobs:
             arch: arm64
             theos: theos
             artifact: VCAM-iOS-rootless
-          - scheme: roothide
-            arch: arm64e
-            theos: roothide
-            artifact: VCAM-iOS-roothide-arm64e
+          # RootHide arm64e paused pending investigation of the launch crash.
+          # - scheme: roothide
+          #   arch: arm64e
+          #   theos: roothide
+          #   artifact: VCAM-iOS-roothide-arm64e
     env:
       SCHEME: ${{ matrix.scheme }}
       BUILD_ARCH: ${{ matrix.arch }}
