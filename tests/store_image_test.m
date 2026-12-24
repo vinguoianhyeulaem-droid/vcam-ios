@@ -243,6 +243,21 @@ int main(void) {
         Check(broken && [[NSFileManager defaultManager] removeItemAtPath:[broken[@"path"] stringByAppendingString:@".jpg"] error:nil],@"simulate lost staged JPEG");
         Check(![VCTestStore commitImportedFiles:@[broken] append:NO] && !Exists(broken[@"id"],@".source") &&
               [[VCTestStore selectedImageInState:[VCTestStore state]] isEqual:pairB[@"id"]],@"incomplete pair rolls back without changing selection");
+        Check([VCTestStore snapshotForBundle:@"camera.test"][@"jpeg"]==nil,@"live mode ignores shutter requests");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"captureOnly"]=@YES;}],@"enable capture only");
+        NSDictionary *live=[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:afterSave[@"token"]];
+        Check(!live[@"jpeg"] && VCPreviewActionForReply(live,NO)==VCPreviewClear,@"mode switch releases cached preview even for unchanged token");
+        Check(![VCTestStore snapshotForBundle:@"unselected"][@"jpeg"],@"shutter respects target selection");
+        NSDictionary *shot=[VCTestStore snapshotForBundle:@"camera.test"];
+        NSDictionary *still=[VCTestStore nextForBundle:@"camera.test"];
+        Check([shot[@"jpeg"] length] && [shot[@"index"] isEqual:@1] && [shot[@"token"] isEqual:still[@"token"]],@"video and still read same image until successful save");
+        Check([[VCTestStore frameSavedForBundle:@"camera.test" token:shot[@"token"]][@"advanced"] boolValue],@"confirmed shutter advances once");
+        Check([[VCTestStore frameSavedForBundle:@"camera.test" token:shot[@"token"]][@"error"] isEqual:@"stale-frame"],@"duplicate save ignored");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"advanceAfterCapture"]=@NO;}],@"hold capture");
+        NSDictionary *heldShot=[VCTestStore snapshotForBundle:@"camera.test"];
+        Check([heldShot[@"index"] isEqual:@0] && [[VCTestStore frameSavedForBundle:@"camera.test" token:heldShot[@"token"]][@"advanced"] isEqual:@NO],@"confirmed save with auto advance off");
+        Check([VCTestStore update:^(NSMutableDictionary *s){s[@"captureOnly"]=@NO;}] &&
+              [[VCTestStore cachedPreviewForBundle:@"camera.test" knownToken:nil][@"jpeg"] length],@"restore live preview");
         [[NSFileManager defaultManager] removeItemAtPath:testRoot error:nil];
         NSLog(@"PASS: %lu native storage/image assertions",(unsigned long)checks);
     }

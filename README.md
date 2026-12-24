@@ -1,6 +1,30 @@
 # VCAM iOS — tiến độ và ghi chú bàn giao
 
-**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.17 (build 17) · bản trước trên main: [26dfbfa](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/26dfbfa6375e02461b7c60c34ef4c6e4350341d5).**
+**Cập nhật 24/12/2026 · iOS 15 · phiên bản 0.2.18 (build 18) · bản trước trên main: [acad0db](https://github.com/vinguoianhyeulaem-droid/vcam-ios/commit/acad0db7d1765470f106c9651f57007c30c85eb6).**
+
+## Chỉ thay ảnh khi chụp
+
+Công tắc chung cho các target đã chọn, mặc định **tắt** (giữ cách thay cả preview). Khi bật, daemon ngừng cấp JPEG cho preview, tweak bỏ khung đã lưu và trả video camera thật. Bật/tắt không đặt lại vị trí đang chọn.
+
+- **Ảnh tĩnh qua AVFoundation:** tweak trả ảnh VCAM trong callback chụp. Chỉ tự chuyển khi PhotoKit lưu thành công JPEG tương ứng hoặc cùng CGImage. Tweak theo dõi lần chụp gần nhất trong 60 giây. Ảnh đã mã hóa lại, đóng dấu hoặc lưu riêng cần xác nhận từ ứng dụng.
+- **App tự lấy frame video rồi đóng dấu:** chỉ cài DEB không đủ. Nếu app không tích hợp, nó sẽ lưu frame camera thật. Thêm [VCFrameCapture.h](shared/VCFrameCapture.h) vào app kiểm thử. Trong xử lý nút chụp, gọi hàm dưới đây **trước khi đóng dấu**, không gọi cho từng frame. Các hàm hiển thị, đóng dấu và lưu trong ví dụ là của app target.
+
+```objc
+VCRequestShutterImage(^(NSData *jpeg, NSString *token, NSString *error) {
+    if ([error isEqual:@"live-preview"] || [error isEqual:@"disabled-or-unselected"] ||
+        [error isEqual:@"no-provider"]) {
+        [self captureNormally];
+        return;
+    }
+    UIImage *image = jpeg ? [UIImage imageWithData:jpeg] : nil;
+    if (!image || !token.length) { [self showCaptureError:error]; return; }
+    [self stampAndSave:image completion:^(BOOL saved) {
+        if (saved) VCFrameSaved(token);
+    }];
+});
+```
+
+Kết quả yêu cầu trả về trên main queue. Chỉ xác nhận một lần sau khi lưu thành công, không xác nhận khi hủy. Kiểm tra bằng A/B: preview phải chuyển động theo camera, hủy A rồi chụp lại vẫn thấy A; lưu A thành công thì lần tiếp theo nhận B. Log mong đợi: `shutter snapshot: ready` → `frameSaved`. Tắt công tắc để quay lại cách cũ.
 
 **Log 0.2.16 lúc 14:08:** PhotoKit báo lưu thành công, STORE chuyển 1 → 2/3. Cả 5 lần tạo JPEG ảnh 2 đều có `decode + encode JPEG` nhưng không thấy `write JPEG` hay `ready`. Chưa đủ dữ liệu để kết luận daemon bị hệ thống dừng hay thiếu RAM.
 
@@ -64,12 +88,13 @@ Khi báo lỗi, ghi **phiên bản đã cài**, ảnh thực sự lưu, ảnh tr
 - [VCStore.m](shared/VCStore.m): lưu ảnh, chuẩn bị JPEG, chọn thủ công và cursor riêng từng target. [Daemon](daemon/main.m) xử lý IPC. `preview` chỉ đọc; `next` và `frameSaved` có thể chuyển ảnh. VCAM hiển thị vị trí của target vừa chuyển gần nhất.
 - [VCImageIO.h](shared/VCImageIO.h): giải mã, sửa hướng và xử lý ảnh đen. Thumbnail và JPEG cho target được tạo riêng.
 - **Kiểm thử:** trên macOS chạy `sh tests/run-store-tests.sh` để chạy [test kho ảnh](tests/store_image_test.m). Test này không mô phỏng hook PhotoKit hay giao diện iPhone. Máy Windows hiện tại chưa chạy được bộ test dùng Apple SDK.
-- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Đã kiểm tra bước chuẩn bị layout RootHide trên Windows; chưa xác minh build 0.2.17 trên macOS hoặc cài trên iPhone.
+- **Build:** [Workflow](.github/workflows/build.yml) đóng gói DEB, không chạy bộ test kho ảnh. Chưa xác minh bản 0.2.18 trên iPhone.
 
 ## Nhật ký thay đổi — mới nhất trước
 
 | Ngày | Commit | Thay đổi |
 |---|---|---|
+| 24/12/2026 | 0.2.18 | Thêm chế độ chỉ thay lúc chụp, API lấy JPEG trước khi đóng dấu và xác nhận sau lưu. Sửa kích thước ô khi lưới tạm thời quá hẹp. |
 | 24/12/2026 | 0.2.17 | Tạo JPEG trong VCAM trước khi nhập, bổ sung JPEG thiếu cho ảnh cũ và ghi PID daemon. |
 | 24/12/2026 | 0.2.16 | Chuẩn bị JPEG nền, tránh chờ khóa khi tải preview, ghi log các bước và kiểm thử tranh chấp khóa. |
 | 24/12/2026 | 0.2.15 | Thêm job RootHide arm64e song song với rootless arm64, kiểm tra DEB và kiến trúc Mach-O. |

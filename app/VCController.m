@@ -435,6 +435,8 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 @property(nonatomic,strong) UISwitch *enabled;
 @property(nonatomic,strong) UISwitch *multiple;
 @property(nonatomic,strong) UISwitch *advanceAfterCapture;
+@property(nonatomic,strong) UISwitch *captureOnly;
+@property(nonatomic,strong) UILabel *captureHint;
 @property(nonatomic,strong) UIButton *target;
 
 @property(nonatomic,strong) UICollectionView *thumbs;
@@ -498,7 +500,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
 - (void)onResume:(NSNotification *)note { [self reloadLog]; }
 - (void)reloadLog {
     dispatch_async(self.worker,^{
-        NSString *text=[@"VCAM 0.2.17 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
+        NSString *text=[@"VCAM 0.2.18 · Nhật ký chuyển ảnh\n" stringByAppendingString:[VCStore transitionReport]];
         dispatch_async(dispatch_get_main_queue(),^{
             self.report.text=text;
             [self.report scrollRangeToVisible:NSMakeRange(text.length-1,1)];
@@ -535,7 +537,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;return row;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"VCAM iOS 0.2.17";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"VCAM iOS 0.2.18";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.worker=dispatch_queue_create("com.example.vcamios.state-edits",DISPATCH_QUEUE_SERIAL);
     self.importQueue=[NSOperationQueue new];self.importQueue.maxConcurrentOperationCount=6;
     self.importQueue.qualityOfService=NSQualityOfServiceUserInitiated;
@@ -550,6 +552,12 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal"] style:UIBarButtonItemStylePlain target:self action:@selector(menu)];
     self.enabled=[UISwitch new];self.multiple=[UISwitch new];
     self.advanceAfterCapture=[UISwitch new];
+    self.captureOnly=[UISwitch new];
+    self.captureHint=[UILabel new];self.captureHint.hidden=YES;self.captureHint.numberOfLines=0;
+    self.captureHint.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    self.captureHint.textColor=UIColor.secondaryLabelColor;
+    self.captureHint.text=@"Xem trước bằng camera thật. App chụp từ video cần tích hợp VCAM, nếu không sẽ lưu ảnh thật.";
+    [self.captureOnly addTarget:self action:@selector(captureOnlyChanged) forControlEvents:UIControlEventValueChanged];
     [self.advanceAfterCapture addTarget:self action:@selector(advanceAfterCaptureChanged) forControlEvents:UIControlEventValueChanged];
     [self.enabled addTarget:self action:@selector(switches) forControlEvents:UIControlEventValueChanged];
     [self.multiple addTarget:self action:@selector(multipleChanged) forControlEvents:UIControlEventValueChanged];
@@ -568,6 +576,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.gridHeight=[self.thumbs.heightAnchor constraintEqualToConstant:0];self.gridHeight.active=YES;
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[[self row:@"Bật ứng dụng" control:self.enabled],
         [self row:@"Chọn nhiều ảnh" control:self.multiple],
+        [self row:@"Chỉ thay ảnh khi chụp" control:self.captureOnly],self.captureHint,
         [self row:@"Tự chuyển ảnh sau khi chụp" control:self.advanceAfterCapture],self.target,self.status,self.thumbs]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];[scroll addSubview:stack];
@@ -636,6 +645,7 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.enabled.enabled=!self.busy;
     self.multiple.enabled=self.enabled.enabled;self.target.enabled=self.enabled.enabled;
     self.advanceAfterCapture.enabled=!self.busy && self.multiple.on;
+    self.captureOnly.enabled=!self.busy;
     if(self.busy)self.status.text=@"Đang xử lý ảnh…";
 }
 - (void)updateState:(void (^)(NSMutableDictionary *))block {
@@ -666,6 +676,11 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
             [self refresh];if(!ok)[self message:@"Không đổi được chế độ chọn ảnh. Ảnh cũ vẫn được giữ."];
         });
     });
+}
+- (void)captureOnlyChanged {
+    if(self.busy)return;
+    BOOL captureOnly=self.captureOnly.on;
+    [self updateState:^(NSMutableDictionary *state){state[@"captureOnly"]=@(captureOnly);}];
 }
 - (void)advanceAfterCaptureChanged {
     if(self.busy || !self.multiple.on)return;
@@ -942,6 +957,8 @@ static void VCCompactNote(NSString *note, NSString **head, NSString **marks, NSS
     self.stateSnapshot=state;NSArray<NSString *> *ids=state[@"images"] ?: @[];
     self.enabled.on=[state[@"enabled"] boolValue];self.multiple.on=[state[@"multiple"] boolValue];
     self.advanceAfterCapture.on=state[@"advanceAfterCapture"] ? [state[@"advanceAfterCapture"] boolValue] : YES;
+    self.captureOnly.on=[state[@"captureOnly"] boolValue];
+    self.captureHint.hidden=!self.captureOnly.on;
     [self.target setTitle:[NSString stringWithFormat:@"Chọn app target · %lu app",(unsigned long)[state[@"targets"] count]] forState:UIControlStateNormal];
     NSString *selected=[VCStore selectedImageInState:state];
     NSString *selection=[NSString stringWithFormat:@"[VCAM] Viền chọn %lu/%lu · target gần nhất: %@ · tự chuyển: %@",
